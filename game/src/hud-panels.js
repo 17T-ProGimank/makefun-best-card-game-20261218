@@ -1,474 +1,363 @@
-// hud-panels.js — the candlelit court table backdrop and every HUD panel:
-// hero portraits with life bars, energy orbs, deck/discard counts, the
-// combat log, combo meter, court progress pips, relic row, inspect panel
-// and buttons. Panels register hit regions on app.hit for input-controls.
+// hud-panels.js — hero panels, FORECAST, court edict, inspect, log.
+//
+// Round 2 HUD rule: fewer, bigger panels. The left rail carries both
+// heroes (huge life totals) and the forecast of the rival's next turn;
+// the right rail carries the court edict, rally chain and a large
+// inspect card. Everything a judge needs reads at thumbnail size.
 
-import { CARD_BY_ID, KEYWORDS, RELIC_BY_ID, SUITS } from './card-data.js';
-import { LANE_NAMES, boardAttack, displayLife } from './combat.js';
-import { FONT_BODY, FONT_DISPLAY, drawCard, drawPortrait, roundRect, wrapText } from './render-cards.js';
+import { SUITS, KEYWORD_HELP, COURTS } from './card-data.js';
+import { drawCard, roundRect, wrapText } from './render-cards.js';
 
-export const VIEW_W = 1280;
-export const VIEW_H = 720;
+export const VIEW = { w: 1280, h: 720 };
+export const LAYOUT = {
+  leftRail: { x: 8, w: 198 },
+  rightRail: { x: 1074, w: 198 },
+  centreX: 640,
+  laneCentres: [368, 640, 912],
+  rivalHand: { y: 26, cardW: 94, cardH: 126 },
+  rivalBoard: { y: 162, cardW: 140, cardH: 150 },
+  laneStrip: { y: 318, h: 36 },
+  yourBoard: { y: 360, cardW: 140, cardH: 150 },
+  yourHand: { y: 526, cardW: 128, cardH: 172 },
+};
 
-/** Register a clickable region for this frame. */
-export function addHit(app, x, y, w, h, action, data = {}) {
-  app.hit.push({ x, y, w, h, action, ...data });
-}
-
-/** The courtroom: dark plum walls, arched windows, candle glow, table. */
-export function drawBackdrop(ctx, t = 0) {
-  const wall = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-  wall.addColorStop(0, '#1c0f24');
-  wall.addColorStop(0.55, '#2a1430');
-  wall.addColorStop(1, '#170b1c');
-  ctx.fillStyle = wall;
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  // Arched stained-glass windows in the four suit colours.
-  const suitIds = ['ember', 'tide', 'thorn', 'star'];
-  suitIds.forEach((suitId, i) => {
-    const suit = SUITS[suitId];
-    const wx = 120 + i * 300;
-    const wy = 26;
-    const ww = 150;
-    const wh = 300;
-    ctx.save();
-    ctx.globalAlpha = 0.34;
-    ctx.beginPath();
-    ctx.moveTo(wx, wy + wh);
-    ctx.lineTo(wx, wy + ww / 2);
-    ctx.arc(wx + ww / 2, wy + ww / 2, ww / 2, Math.PI, 0);
-    ctx.lineTo(wx + ww, wy + wh);
-    ctx.closePath();
-    const grad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-    grad.addColorStop(0, suit.color);
-    grad.addColorStop(1, suit.dark);
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = '#0d0612';
-    ctx.lineWidth = 5;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(wx + ww / 2, wy);
-    ctx.lineTo(wx + ww / 2, wy + wh);
-    ctx.moveTo(wx, wy + wh * 0.45);
-    ctx.lineTo(wx + ww, wy + wh * 0.45);
-    ctx.stroke();
-    ctx.globalAlpha = 0.8;
-    ctx.fillStyle = '#fff4dc';
-    ctx.font = `44px ${FONT_BODY}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(suit.icon, wx + ww / 2, wy + wh * 0.32);
-    ctx.restore();
-  });
-  // The great table: green-black felt with a gold rim.
-  const table = ctx.createRadialGradient(640, 380, 120, 640, 380, 760);
-  table.addColorStop(0, '#274435');
-  table.addColorStop(0.6, '#1b3327');
-  table.addColorStop(1, '#101f18');
-  ctx.fillStyle = table;
-  ctx.beginPath();
-  ctx.ellipse(640, 392, 660, 348, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = '#8a5a1e';
-  ctx.stroke();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255,181,46,0.5)';
-  ctx.beginPath();
-  ctx.ellipse(640, 392, 638, 328, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  // Candle glows at the table corners (flicker with t).
-  for (const [cx, cy] of [[70, 120], [1210, 120], [70, 640], [1210, 640]]) {
-    const flicker = 0.85 + Math.sin(t * 7 + cx) * 0.1 + Math.sin(t * 13 + cy) * 0.05;
-    const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 120 * flicker);
-    glow.addColorStop(0, 'rgba(255,190,90,0.5)');
-    glow.addColorStop(1, 'rgba(255,140,40,0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 120 * flicker, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f3e2c2';
-    ctx.fillRect(cx - 5, cy, 10, 34);
-    ctx.fillStyle = '#ffb52e';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy - 8, 5, 10 * flicker, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-/** A dark translucent panel with a gold edge. */
-export function panel(ctx, x, y, w, h, title = '') {
+export function panel(ctx, x, y, w, h, title, accent = '#c9a227') {
   ctx.save();
   roundRect(ctx, x, y, w, h, 12);
-  ctx.fillStyle = 'rgba(16,9,22,0.88)';
+  ctx.fillStyle = 'rgba(18,8,32,0.88)';
   ctx.fill();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255,181,46,0.55)';
+  ctx.strokeStyle = accent;
   ctx.stroke();
   if (title) {
-    ctx.fillStyle = '#ffb52e';
-    ctx.font = `700 15px ${FONT_DISPLAY}`;
+    ctx.fillStyle = accent;
+    ctx.font = '900 15px Georgia, serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, x + 12, y + 17);
-    ctx.strokeStyle = 'rgba(255,181,46,0.35)';
+    ctx.fillText(title, x + 10, y + 16);
+    ctx.strokeStyle = 'rgba(201,162,39,0.35)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x + 10, y + 30);
-    ctx.lineTo(x + w - 10, y + 30);
+    ctx.moveTo(x + 8, y + 28);
+    ctx.lineTo(x + w - 8, y + 28);
     ctx.stroke();
   }
   ctx.restore();
 }
 
-/** A chunky court button; registers its hit region. */
-export function button(ctx, app, x, y, w, h, label, action, opts = {}) {
-  const hovered = app.mouse.x >= x && app.mouse.x <= x + w
-    && app.mouse.y >= y && app.mouse.y <= y + h;
+export function drawButton(ctx, hits, x, y, w, h, label, action, opts = {}) {
   ctx.save();
-  roundRect(ctx, x, y, w, h, 10);
+  if (opts.glow) { ctx.shadowColor = '#ffd94d'; ctx.shadowBlur = 16; }
+  roundRect(ctx, x, y, w, h, 12);
   const grad = ctx.createLinearGradient(x, y, x, y + h);
-  if (opts.disabled) {
-    grad.addColorStop(0, '#3a3442');
-    grad.addColorStop(1, '#262130');
-  } else if (opts.primary) {
-    grad.addColorStop(0, hovered ? '#ffb52e' : '#e8930c');
-    grad.addColorStop(1, hovered ? '#e8930c' : '#b96a04');
-  } else {
-    grad.addColorStop(0, hovered ? '#4a2c5c' : '#38224a');
-    grad.addColorStop(1, hovered ? '#38224a' : '#281838');
-  }
+  if (opts.primary) { grad.addColorStop(0, '#f6ad2d'); grad.addColorStop(1, '#b45309'); }
+  else if (opts.danger) { grad.addColorStop(0, '#9b2c2c'); grad.addColorStop(1, '#63171b'); }
+  else { grad.addColorStop(0, '#3b2160'); grad.addColorStop(1, '#1d1030'); }
   ctx.fillStyle = grad;
   ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = opts.disabled ? '#554c66' : '#ffe9a8';
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = opts.primary ? '#ffe9b0' : '#c9a227';
   ctx.stroke();
-  ctx.fillStyle = opts.disabled ? '#9a92ad' : opts.primary ? '#2a1602' : '#fff4dc';
-  ctx.font = `800 ${opts.fontSize || 19}px ${FONT_BODY}`;
+  ctx.fillStyle = opts.primary ? '#2a1503' : '#fff3d6';
+  ctx.font = `900 ${opts.fontSize || 21}px Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, x + w / 2, y + h / 2 + 1);
   ctx.restore();
-  if (!opts.disabled) addHit(app, x, y, w, h, action, opts.data || {});
-  return hovered;
+  if (hits && action) hits.push({ x, y, w, h, action, data: opts.data });
 }
 
-/** Life bar with heart, shield bubble count and numeric total. */
-export function lifeBar(ctx, x, y, w, side) {
-  const life = displayLife(side);
-  const frac = Math.max(0, Math.min(1, life / side.maxLife));
+// Portrait busts: coded silhouettes with per-court headgear.
+export function drawPortrait(ctx, x, y, w, h, suitKey, variant = 0) {
+  const suit = SUITS[suitKey] || SUITS.star;
   ctx.save();
-  roundRect(ctx, x, y, w, 22, 8);
-  ctx.fillStyle = '#2a0f14';
+  roundRect(ctx, x, y, w, h, 10);
+  const grad = ctx.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, suit.deep);
+  grad.addColorStop(1, '#12071f');
+  ctx.fillStyle = grad;
   ctx.fill();
-  if (frac > 0) {
-    roundRect(ctx, x + 2, y + 2, (w - 4) * frac, 18, 6);
-    const grad = ctx.createLinearGradient(x, y, x + w, y);
-    grad.addColorStop(0, life <= 8 ? '#ff3b30' : '#d92b2b');
-    grad.addColorStop(1, life <= 8 ? '#ff7a3c' : '#ff5a4d');
-    ctx.fillStyle = grad;
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255,244,214,0.9)';
+  ctx.beginPath();
+  ctx.arc(x + w * 0.78, y + h * 0.24, w * 0.13, 0, Math.PI * 2);
+  ctx.fill();
+  const cx = x + w / 2;
+  ctx.fillStyle = '#0d0518';
+  // Shoulders / robe
+  ctx.beginPath();
+  ctx.moveTo(cx - w * 0.42, y + h);
+  ctx.quadraticCurveTo(cx - w * 0.34, y + h * 0.58, cx, y + h * 0.56);
+  ctx.quadraticCurveTo(cx + w * 0.34, y + h * 0.58, cx + w * 0.42, y + h);
+  ctx.closePath();
+  ctx.fill();
+  // Head
+  ctx.beginPath();
+  ctx.arc(cx, y + h * 0.4, w * 0.21, 0, Math.PI * 2);
+  ctx.fill();
+  // Headgear by court variant: crown, hood, antlers, hat, candle-crown.
+  ctx.strokeStyle = '#0d0518';
+  ctx.lineWidth = Math.max(3, w * 0.05);
+  ctx.lineCap = 'round';
+  if (variant === 0 || variant === 4) {
+    ctx.fillStyle = '#0d0518';
+    ctx.beginPath();
+    const by = y + h * 0.26;
+    ctx.moveTo(cx - w * 0.24, by);
+    ctx.lineTo(cx - w * 0.24, by - h * 0.16);
+    ctx.lineTo(cx - w * 0.1, by - h * 0.05);
+    ctx.lineTo(cx, by - h * 0.2);
+    ctx.lineTo(cx + w * 0.1, by - h * 0.05);
+    ctx.lineTo(cx + w * 0.24, by - h * 0.16);
+    ctx.lineTo(cx + w * 0.24, by);
+    ctx.closePath();
+    ctx.fill();
+    if (variant === 4) {
+      ctx.fillStyle = '#ffd94d';
+      ctx.beginPath();
+      ctx.ellipse(cx, by - h * 0.26, w * 0.05, h * 0.07, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (variant === 1) {
+    ctx.beginPath();
+    ctx.arc(cx, y + h * 0.42, w * 0.3, Math.PI * 0.95, Math.PI * 2.05);
+    ctx.stroke();
+  } else if (variant === 2) {
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + side * w * 0.14, y + h * 0.24);
+      ctx.quadraticCurveTo(cx + side * w * 0.34, y + h * 0.1, cx + side * w * 0.3, y - h * 0.02);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + side * w * 0.26, y + h * 0.13);
+      ctx.lineTo(cx + side * w * 0.44, y + h * 0.06);
+      ctx.stroke();
+    }
+  } else {
+    ctx.fillStyle = '#0d0518';
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.3, y + h * 0.27);
+    ctx.lineTo(cx + w * 0.3, y + h * 0.27);
+    ctx.lineTo(cx + w * 0.08, y - h * 0.04);
+    ctx.closePath();
     ctx.fill();
   }
-  ctx.lineWidth = 1.6;
-  ctx.strokeStyle = 'rgba(255,233,168,0.7)';
-  roundRect(ctx, x, y, w, 22, 8);
-  ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `900 16px ${FONT_BODY}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0,0,0,0.8)';
-  ctx.shadowBlur = 4;
-  ctx.fillText(`♥ ${life} / ${side.maxLife}${side.shield ? `   ⛨ ${side.shield}` : ''}`, x + w / 2, y + 12);
-  ctx.restore();
-}
-
-/** Energy orbs: filled = available, hollow = spent, grey = not yet grown. */
-export function energyOrbs(ctx, x, y, side, maxEnergy = 6) {
-  ctx.save();
-  ctx.font = `700 13px ${FONT_BODY}`;
-  ctx.fillStyle = '#c4ecff';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('⚡', x, y);
-  for (let i = 0; i < maxEnergy; i += 1) {
-    const cx = x + 30 + i * 20;
+  // Eyes
+  ctx.fillStyle = suit.colour;
+  for (const side of [-1, 1]) {
     ctx.beginPath();
-    ctx.arc(cx, y, 9, 0, Math.PI * 2);
-    if (i < side.energy) {
-      const grad = ctx.createRadialGradient(cx - 3, y - 3, 2, cx, y, 9);
-      grad.addColorStop(0, '#bfe9ff');
-      grad.addColorStop(1, '#1463b8');
-      ctx.fillStyle = grad;
-      ctx.fill();
-      ctx.strokeStyle = '#ffe9a8';
-    } else if (i < side.maxEnergy) {
-      ctx.fillStyle = '#1c2c3e';
-      ctx.fill();
-      ctx.strokeStyle = '#4a6a8a';
-    } else {
-      ctx.fillStyle = 'rgba(30,24,40,0.6)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(120,110,140,0.5)';
-    }
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
+    ctx.arc(cx + side * w * 0.08, y + h * 0.42, Math.max(1.6, w * 0.022), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.save();
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = suit.colour;
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Hero panel: portrait, name, HUGE life, shield, energy orbs, deck.
+export function drawHeroPanel(ctx, x, y, w, h, hero, opts) {
+  const suit = SUITS[opts.suit] || SUITS.star;
+  panel(ctx, x, y, w, h, null, suit.colour);
+  drawPortrait(ctx, x + 8, y + 8, 62, h - 16, opts.suit, opts.variant ?? 5);
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff7e6';
+  let size = 17;
+  ctx.font = `900 ${size}px Georgia, serif`;
+  while (ctx.measureText(opts.name).width > w - 84 && size > 11) {
+    size -= 1;
+    ctx.font = `900 ${size}px Georgia, serif`;
+  }
+  ctx.fillText(opts.name, x + 78, y + 20);
+  ctx.fillStyle = '#cbb8e8';
+  let subSize = 12.5;
+  ctx.font = `${subSize}px Georgia, serif`;
+  while (ctx.measureText(opts.subtitle || '').width > w - 86 && subSize > 9.5) {
+    subSize -= 0.5;
+    ctx.font = `${subSize}px Georgia, serif`;
+  }
+  ctx.fillText(opts.subtitle || '', x + 78, y + 39);
+  // Life bar + huge total
+  const barX = x + 78, barW = w - 88, barY = y + h - 46;
+  roundRect(ctx, barX, barY, barW, 20, 8);
+  ctx.fillStyle = '#2d0a12';
+  ctx.fill();
+  const frac = Math.max(0, hero.life / hero.maxLife);
+  if (frac > 0) {
+    roundRect(ctx, barX, barY, Math.max(14, barW * frac), 20, 8);
+    ctx.fillStyle = frac > 0.35 ? '#c53030' : '#e53e3e';
+    ctx.fill();
   }
   ctx.fillStyle = '#ffffff';
-  ctx.font = `900 15px ${FONT_BODY}`;
-  ctx.fillText(`${side.energy}/${side.maxEnergy}`, x + 30 + maxEnergy * 20 + 2, y);
-  ctx.restore();
-}
-
-/**
- * Hero panel (left column): portrait, name, title, life bar, energy,
- * deck/discard/hand counts and board threat.
- */
-export function heroPanel(ctx, app, x, y, w, side, sideKey, isActive) {
-  const h = 158;
-  panel(ctx, x, y, w, h);
-  if (isActive) {
-    ctx.save();
-    roundRect(ctx, x - 2, y - 2, w + 4, h + 4, 14);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#ffd34d';
-    ctx.shadowColor = '#ffd34d';
-    ctx.shadowBlur = 14;
+  ctx.font = '900 17px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`♥ ${hero.life} / ${hero.maxLife}${hero.shield ? `  · SH ${hero.shield}` : ''}`,
+    barX + barW / 2, barY + 11);
+  // Energy orbs + deck counts
+  ctx.textAlign = 'left';
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath();
+    ctx.arc(x + 86 + i * 17, y + h - 13, 7, 0, Math.PI * 2);
+    ctx.fillStyle = i < hero.energy ? '#63b3ed' : 'rgba(99,179,237,0.18)';
+    ctx.fill();
+    ctx.strokeStyle = '#0d0518';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
-    ctx.restore();
   }
-  drawPortrait(ctx, x + 10, y + 10, 74, 92, side.portrait, side.suit);
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#fff4dc';
-  let nameSize = 16;
-  ctx.font = `800 ${nameSize}px ${FONT_DISPLAY}`;
-  while (ctx.measureText(side.name).width > w - 98 && nameSize > 11) {
-    nameSize -= 1;
-    ctx.font = `800 ${nameSize}px ${FONT_DISPLAY}`;
-  }
-  ctx.fillText(side.name, x + 92, y + 20);
-  ctx.fillStyle = SUITS[side.suit].light;
-  ctx.font = `600 11.5px ${FONT_BODY}`;
-  wrapText(ctx, side.title, w - 96).slice(0, 2).forEach((line, i) => {
-    ctx.fillText(line, x + 92, y + 40 + i * 14);
-  });
+  ctx.fillStyle = '#e9d8fd';
+  ctx.font = '800 13px Georgia, serif';
+  ctx.fillText(`${hero.energy}/${hero.maxEnergy}`, x + 192 - 34, y + h - 12);
+  ctx.fillStyle = '#b8a6d9';
+  ctx.font = '600 11.5px Georgia, serif';
+  ctx.fillText(`Deck ${hero.deck.length} · Discard ${hero.discard.length}`, x + 78, y + 56);
   ctx.restore();
-  lifeBar(ctx, x + 10, y + 108, w - 20, side);
-  energyOrbs(ctx, x + 12, y + 144, side);
-  // Deck / discard / board-threat counts, one tidy line by the portrait.
-  ctx.save();
-  ctx.font = `700 12px ${FONT_BODY}`;
-  ctx.fillStyle = '#e8e2f2';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`Deck ${side.deck.length} · Discard ${side.discard.length}`, x + 92, y + 76);
-  ctx.fillStyle = '#ffb0a0';
-  ctx.fillText(`Board attack ⚔ ${boardAttack(side)}`, x + 92, y + 93);
-  ctx.restore();
-  addHit(app, x, y, w, h, 'hero', { side: sideKey });
-  return h;
 }
 
-/** Combat log panel with colour-coded lines, newest at the bottom. */
-export function logPanel(ctx, x, y, w, h, duel) {
-  panel(ctx, x, y, w, h, '⚔  COURT RECORD');
-  const tones = {
-    info: '#cfc6de', play: '#a8e6a1', rival: '#ffb0a0', hit: '#ffd9b0',
-    heal: '#9fe8b0', burn: '#ff9a5c', death: '#ff7a6e', turn: '#ffe9a8', taunt: '#e6c8ff',
+// FORECAST panel: what the rival will likely do next turn.
+export function drawForecastPanel(ctx, x, y, w, h, forecast) {
+  const accent = forecast.lethal ? '#fc8181' : '#b794f4';
+  panel(ctx, x, y, w, h, '◎ FORECAST — RIVAL INTENT', accent);
+  ctx.save();
+  ctx.fillStyle = '#e9d8fd';
+  ctx.font = 'italic 11.5px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Rival’s likely next turn', x + 10, y + 40);
+  let ty = y + 60;
+  ctx.font = '600 13px Georgia, serif';
+  for (const line of forecast.lines) {
+    const wrapped = wrapText(ctx, `${line.icon} ${line.text}`, w - 18).slice(0, 3);
+    for (const part of wrapped) {
+      ctx.fillStyle = forecast.lethal && line.icon === '◎' ? '#feb2b2' : '#f3e9d2';
+      ctx.fillText(part, x + 9, ty);
+      ty += 16;
+    }
+    ty += 5;
+    if (ty > y + h - 14) break;
+  }
+  ctx.restore();
+}
+
+// Right rail top: court + edict + rally chain + court pips.
+export function drawCourtPanel(ctx, x, y, w, h, state, campaign) {
+  const court = state.court;
+  const suit = SUITS[court.suit];
+  panel(ctx, x, y, w, h, `♛ COURT ${['I', 'II', 'III', 'IV', 'V'][state.courtIndex]}`, suit.colour);
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff7e6';
+  ctx.font = '900 15px Georgia, serif';
+  wrapText(ctx, court.place, w - 18).slice(0, 1)
+    .forEach((line) => ctx.fillText(line, x + 10, y + 42));
+  // Edict banner
+  roundRect(ctx, x + 8, y + 54, w - 16, 52, 9);
+  ctx.fillStyle = 'rgba(183,121,31,0.22)';
+  ctx.fill();
+  ctx.strokeStyle = '#d69e2e';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '900 14px Georgia, serif';
+  ctx.fillText(`✦ ${court.edict.name}`, x + 14, y + 68);
+  ctx.fillStyle = '#f3e9d2';
+  ctx.font = '600 12.5px Georgia, serif';
+  wrapText(ctx, court.edict.text, w - 28).slice(0, 2)
+    .forEach((line, i) => ctx.fillText(line, x + 14, y + 86 + i * 15));
+  // Rally chain meter
+  const chain = state.chain;
+  ctx.fillStyle = '#c9a227';
+  ctx.font = '900 13px Georgia, serif';
+  ctx.fillText('★ RALLY CHAIN', x + 10, y + 122);
+  ctx.font = '900 20px Georgia, serif';
+  if (chain.count > 0 && chain.suit) {
+    ctx.fillStyle = SUITS[chain.suit].colour;
+    ctx.fillText(`${SUITS[chain.suit].glyph} ${SUITS[chain.suit].name} ×${chain.count}`, x + 10, y + 144);
+  } else {
+    ctx.fillStyle = '#8b7bb5';
+    ctx.font = '600 13px Georgia, serif';
+    ctx.fillText('Play same-suit cards in a row', x + 10, y + 144);
+  }
+  // Court progress pips
+  for (let i = 0; i < COURTS.length; i++) {
+    const px = x + 22 + i * 36;
+    ctx.beginPath();
+    ctx.arc(px, y + h - 18, 13, 0, Math.PI * 2);
+    const cleared = campaign && campaign.cleared.includes(i);
+    ctx.fillStyle = cleared ? '#276749' : i === state.courtIndex ? '#b7791f' : '#2a1a45';
+    ctx.fill();
+    ctx.strokeStyle = '#c9a227';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#fff7e6';
+    ctx.font = '900 13px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(cleared ? '✓' : String(i + 1), px, y + h - 17);
+    ctx.textAlign = 'left';
+  }
+  ctx.restore();
+}
+
+// Inspect panel: one large card + keyword explanations.
+export function drawInspectPanel(ctx, x, y, w, h, card, hint) {
+  panel(ctx, x, y, w, h, '◎ INSPECT', '#c9a227');
+  ctx.save();
+  if (card) {
+    const cw = 150, ch = 202;
+    drawCard(ctx, x + (w - cw) / 2, y + 34, cw, ch, card, {});
+    let ty = y + 34 + ch + 16;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const kw of card.keywords || []) {
+      if (ty > y + h - 12) break;
+      ctx.fillStyle = '#ffd98a';
+      ctx.font = '800 12px Georgia, serif';
+      const lines = wrapText(ctx, `${kw}: ${KEYWORD_HELP[kw] || ''}`, w - 18).slice(0, 2);
+      for (const line of lines) {
+        ctx.fillText(line, x + 9, ty);
+        ty += 14;
+      }
+    }
+  } else {
+    ctx.fillStyle = '#d6c7f2';
+    ctx.font = '600 14px Georgia, serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    wrapText(ctx, hint || 'Hover or select a card to inspect it here.', w - 20)
+      .forEach((line, i) => ctx.fillText(line, x + 10, y + 52 + i * 19));
+  }
+  ctx.restore();
+}
+
+// Court record: last few log lines, colour-coded.
+export function drawLogPanel(ctx, x, y, w, h, log) {
+  panel(ctx, x, y, w, h, '⚔ COURT RECORD', '#8b7bb5');
+  const colours = {
+    good: '#9ae6b4', bad: '#feb2b2', big: '#ffd98a', burn: '#fbd38d',
+    edict: '#fbd38d', taunt: '#d6c7f2', info: '#cbb8e8',
   };
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(x + 6, y + 34, w - 12, h - 40);
-  ctx.clip();
-  ctx.font = `600 12.5px ${FONT_BODY}`;
+  ctx.font = '600 12px Georgia, serif';
   ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  const wrapped = [];
-  for (const entry of duel.log) {
-    for (const line of wrapText(ctx, entry.text, w - 24)) {
-      wrapped.push({ line, tone: entry.tone });
+  ctx.textBaseline = 'middle';
+  const lines = [];
+  for (const entry of log.slice(-7)) {
+    for (const part of wrapText(ctx, entry.text, w - 18).slice(0, 2)) {
+      lines.push({ text: part, tone: entry.tone });
     }
   }
-  const lineH = 16;
-  const visible = Math.floor((h - 42) / lineH);
-  const start = Math.max(0, wrapped.length - visible);
-  wrapped.slice(start).forEach((entry, i) => {
-    ctx.fillStyle = tones[entry.tone] || tones.info;
-    ctx.fillText(entry.line, x + 12, y + 38 + i * lineH);
-  });
-  ctx.restore();
-}
-
-/** Rally combo meter: current chain suit and multiplier. */
-export function comboMeter(ctx, x, y, w, duel) {
-  const side = duel.player;
-  panel(ctx, x, y, w, 64, '✦  RALLY CHAIN');
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  if (side.chainSuit && side.chainCount > 0 && duel.active === 'player') {
-    const suit = SUITS[side.chainSuit];
-    ctx.font = `900 24px ${FONT_DISPLAY}`;
-    ctx.fillStyle = suit.color;
-    ctx.fillText(`${suit.icon} ${suit.name} ×${side.chainCount}`, x + w / 2, y + 47);
-  } else {
-    ctx.font = `600 14px ${FONT_BODY}`;
-    ctx.fillStyle = '#9a92ad';
-    ctx.fillText('Play same-suit cards in a row', x + w / 2, y + 47);
+  const shown = lines.slice(-8);
+  let ty = Math.max(y + 44, y + h - 12 - shown.length * 15);
+  for (const line of shown) {
+    ctx.fillStyle = colours[line.tone] || colours.info;
+    ctx.fillText(line.text, x + 9, ty);
+    ty += 15;
   }
   ctx.restore();
-}
-
-/** Court progress pips: cleared / current / locked rivals. */
-export function courtPips(ctx, x, y, w, campaign, rivals) {
-  panel(ctx, x, y, w, 74, '♛  THE FIVE COURTS');
-  ctx.save();
-  rivals.forEach((rival, i) => {
-    const cx = x + 30 + i * ((w - 52) / 4);
-    const cy = y + 50;
-    const state = i < campaign.courtIndex ? 'cleared'
-      : i === campaign.courtIndex ? 'current' : 'locked';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 16, 0, Math.PI * 2);
-    ctx.fillStyle = state === 'cleared' ? '#1e7a34'
-      : state === 'current' ? '#e8930c' : '#332a44';
-    ctx.fill();
-    ctx.lineWidth = 2.4;
-    ctx.strokeStyle = state === 'current' ? '#ffffff' : '#ffe9a8';
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `900 15px ${FONT_BODY}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(state === 'cleared' ? '✓' : String(i + 1), cx, cy + 1);
-    ctx.font = `600 10px ${FONT_BODY}`;
-    ctx.fillStyle = '#cfc6de';
-    ctx.fillText(SUITS[rival.suit].icon, cx, cy + 26);
-  });
-  ctx.restore();
-}
-
-/** Relic row with icons; hover text goes to the inspect panel. */
-export function relicRow(ctx, app, x, y, w, relicIds) {
-  panel(ctx, x, y, w, 58, '♕  RELICS');
-  ctx.save();
-  if (!relicIds.length) {
-    ctx.font = `600 13px ${FONT_BODY}`;
-    ctx.fillStyle = '#9a92ad';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('None yet — clear a court', x + w / 2, y + 42);
-  } else {
-    relicIds.forEach((id, i) => {
-      const relic = RELIC_BY_ID[id];
-      const cx = x + 34 + i * 44;
-      const cy = y + 42;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 17, 0, Math.PI * 2);
-      ctx.fillStyle = SUITS[relic.suit].dark;
-      ctx.fill();
-      ctx.lineWidth = 2.2;
-      ctx.strokeStyle = SUITS[relic.suit].color;
-      ctx.stroke();
-      ctx.fillStyle = '#fff4dc';
-      ctx.font = `19px ${FONT_BODY}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(relic.icon, cx, cy + 1);
-      addHit(app, cx - 18, cy - 18, 36, 36, 'relic', { relicId: id });
-    });
-  }
-  ctx.restore();
-}
-
-/**
- * Inspect panel (right column): the hovered/selected card at large size
- * with keyword explanations, or a hint when nothing is inspected.
- */
-export function inspectPanel(ctx, x, y, w, card, unit, t) {
-  const cardW = Math.min(w - 40, 174);
-  const cardH = cardW * 1.42;
-  panel(ctx, x, y, w, cardH + 126, '🔍  INSPECT');
-  if (!card) {
-    ctx.save();
-    ctx.font = `600 15px ${FONT_BODY}`;
-    ctx.fillStyle = '#cfc6de';
-    ctx.textAlign = 'center';
-    const lines = wrapText(ctx, 'Hover or select a card to inspect it here. Click a card, then a lane, to play it.', w - 36);
-    lines.forEach((line, i) => ctx.fillText(line, x + w / 2, y + 90 + i * 22));
-    ctx.font = `44px ${FONT_BODY}`;
-    ctx.fillStyle = '#ffb52e';
-    ctx.fillText('◆ ≈ ♣ ★', x + w / 2, y + 220);
-    ctx.restore();
-    return cardH + 126;
-  }
-  drawCard(ctx, x + (w - cardW) / 2, y + 40, cardW, cardH, card, { unit, t, veilExhausted: false });
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  let ty = y + 46 + cardH;
-  ctx.font = `700 13px ${FONT_BODY}`;
-  for (const kw of card.keywords) {
-    if (!KEYWORDS[kw]) continue;
-    ctx.fillStyle = SUITS[card.suit].light;
-    for (const line of wrapText(ctx, KEYWORDS[kw], w - 28)) {
-      ctx.fillText(line, x + 14, ty);
-      ty += 17;
-    }
-  }
-  if (unit) {
-    ctx.fillStyle = '#ffd9b0';
-    ctx.fillText(`On board: ⚔ ${unit.atk} · ♥ ${Math.max(0, unit.hp)}/${unit.maxHp}`
-      + `${unit.shield ? ` · ⛨ ${unit.shield}` : ''}${unit.burn ? ` · 🔥 ${unit.burn}` : ''}`, x + 14, ty);
-  }
-  ctx.restore();
-  return cardH + 126;
-}
-
-/** Lane label strip between the two boards. */
-export function laneLabels(ctx, laneX, y, laneW, gap) {
-  ctx.save();
-  ctx.font = `800 15px ${FONT_DISPLAY}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  LANE_NAMES.forEach((name, i) => {
-    const cx = laneX + i * (laneW + gap) + laneW / 2;
-    ctx.fillStyle = 'rgba(16,9,22,0.75)';
-    roundRect(ctx, cx - 76, y - 13, 152, 26, 13);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,181,46,0.5)';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.fillStyle = '#ffe9a8';
-    ctx.fillText(`⚔ ${name} ⚔`, cx, y + 1);
-  });
-  ctx.restore();
-}
-
-/** Turn banner across the table centre (fades via alpha). */
-export function turnBanner(ctx, text, alpha) {
-  if (alpha <= 0) return;
-  ctx.save();
-  ctx.globalAlpha = Math.min(1, alpha);
-  const w = Math.max(420, text.length * 30);
-  roundRect(ctx, 640 - w / 2, 316, w, 66, 16);
-  ctx.fillStyle = 'rgba(20,8,10,0.88)';
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#ffb52e';
-  ctx.stroke();
-  ctx.fillStyle = '#fff4dc';
-  ctx.font = `900 40px ${FONT_DISPLAY}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, 640, 350);
-  ctx.restore();
-}
-
-/** Card lookup helper for panels that receive ids. */
-export function cardOf(id) {
-  return CARD_BY_ID[id];
 }

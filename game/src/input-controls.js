@@ -1,116 +1,65 @@
-// input-controls.js — mouse and keyboard for Ember Court. The canvas is
-// a fixed 1280x720 logical stage letterboxed into the window; this module
-// converts pointer coordinates into stage space, hit-tests against the
-// regions the renderer registered this frame (app.hit, topmost last),
-// and forwards semantic actions to app.handleAction / app.handleKey.
+// input-controls.js — mouse and keyboard mapping for Ember Court II.
+//
+// The renderer registers hit rectangles each frame (app.hits); this
+// module turns pointer/keyboard events into named actions and hands
+// them to main.js, which owns all state changes. Canvas coordinates
+// are the fixed 1280×720 logical space, letterboxed to the window.
 
-import { VIEW_H, VIEW_W } from './hud-panels.js';
-
-/** Letterbox transform: scale + offsets to fit the stage in the window. */
-export function stageTransform(canvas) {
-  const scale = Math.min(canvas.clientWidth / VIEW_W, canvas.clientHeight / VIEW_H);
-  return {
-    scale,
-    offsetX: (canvas.clientWidth - VIEW_W * scale) / 2,
-    offsetY: (canvas.clientHeight - VIEW_H * scale) / 2,
-  };
-}
-
-/** Convert a pointer event to stage coordinates. */
-export function toStage(canvas, event) {
+export function canvasPoint(canvas, event) {
   const rect = canvas.getBoundingClientRect();
-  const { scale, offsetX, offsetY } = stageTransform(canvas);
+  const scale = Math.min(rect.width / 1280, rect.height / 720);
+  const offsetX = (rect.width - 1280 * scale) / 2;
+  const offsetY = (rect.height - 720 * scale) / 2;
   return {
     x: (event.clientX - rect.left - offsetX) / scale,
     y: (event.clientY - rect.top - offsetY) / scale,
   };
 }
 
-/** Topmost hit region containing a stage point, or null. */
-export function hitTest(app, x, y) {
-  for (let i = app.hit.length - 1; i >= 0; i -= 1) {
-    const region = app.hit[i];
-    if (x >= region.x && x <= region.x + region.w
-      && y >= region.y && y <= region.y + region.h) {
-      return region;
-    }
+export function hitAt(hits, x, y) {
+  // Later registrations draw on top, so search back to front.
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const hit = hits[i];
+    if (x >= hit.x && x <= hit.x + hit.w && y >= hit.y && y <= hit.y + hit.h) return hit;
   }
   return null;
 }
 
-/**
- * Wire pointer + keyboard listeners. The app supplies:
- *   app.mouse {x,y}        — updated on move (hover rendering)
- *   app.onHover(region)    — hover changed (inspect panel, cursor)
- *   app.handleAction(region) — click on a region
- *   app.handleKey(key)     — normalised key name
- *   app.unlockAudio()      — first-gesture audio unlock
- */
-export function attachInput(canvas, app) {
-  let lastHoverKey = '';
+export function attachInput(canvas, app, dispatch) {
   canvas.addEventListener('pointermove', (event) => {
-    const point = toStage(canvas, event);
-    app.mouse.x = point.x;
-    app.mouse.y = point.y;
-    const region = hitTest(app, point.x, point.y);
-    const key = region
-      ? `${region.action}:${region.index ?? ''}:${region.lane ?? ''}:${region.side ?? ''}:${region.cardId ?? ''}:${region.relicId ?? ''}`
-      : '';
-    if (key !== lastHoverKey) {
-      lastHoverKey = key;
-      app.onHover(region);
-    }
-    canvas.style.cursor = region ? 'pointer' : 'default';
+    const point = canvasPoint(canvas, event);
+    app.pointer = point;
+    const hit = hitAt(app.hits, point.x, point.y);
+    app.hoverHit = hit;
+    canvas.style.cursor = hit ? 'pointer' : 'default';
+    dispatch({ type: 'hover', hit });
   });
   canvas.addEventListener('pointerdown', (event) => {
-    app.unlockAudio();
-    const point = toStage(canvas, event);
-    app.mouse.x = point.x;
-    app.mouse.y = point.y;
-    const region = hitTest(app, point.x, point.y);
-    if (region) app.handleAction(region);
-    else app.handleAction({ action: 'empty' });
-  });
-  canvas.addEventListener('pointerleave', () => {
-    app.mouse.x = -100;
-    app.mouse.y = -100;
-    lastHoverKey = '';
-    app.onHover(null);
+    const point = canvasPoint(canvas, event);
+    const hit = hitAt(app.hits, point.x, point.y);
+    if (hit) dispatch({ type: 'click', hit });
   });
   window.addEventListener('keydown', (event) => {
-    const key = normaliseKey(event);
-    if (!key) return;
-    // Keep Space/arrows from scrolling the page behind the canvas.
-    if (['space', 'up', 'down', 'left', 'right'].includes(key)) event.preventDefault();
-    app.unlockAudio();
-    app.handleKey(key);
+    const key = event.key;
+    if (key === ' ' || key.startsWith('Arrow')) event.preventDefault();
+    dispatch({ type: 'key', key });
   });
 }
 
-/** Map KeyboardEvent to the game's key vocabulary. */
-export function normaliseKey(event) {
-  const raw = event.key;
-  if (raw === ' ') return 'space';
-  if (raw === 'Enter') return 'enter';
-  if (raw === 'Escape') return 'escape';
-  if (raw === 'ArrowUp') return 'up';
-  if (raw === 'ArrowDown') return 'down';
-  if (raw === 'ArrowLeft') return 'left';
-  if (raw === 'ArrowRight') return 'right';
-  if (/^[0-9]$/.test(raw)) return raw;
-  if (/^[a-zA-Z]$/.test(raw)) return raw.toLowerCase();
-  return null;
+// Translate a key press into a game action name (null = unbound).
+export function keyAction(key) {
+  if (/^[1-8]$/.test(key)) return { action: 'select-index', index: Number(key) - 1 };
+  switch (key.toLowerCase()) {
+    case 'q': return { action: 'play-lane', lane: 0 };
+    case 'w': return { action: 'play-lane', lane: 1 };
+    case 'e': return { action: 'play-lane', lane: 2 };
+    case 'a': return { action: 'attack-all' };
+    case ' ': case 'enter': return { action: 'confirm-or-end' };
+    case 'arrowleft': return { action: 'move-selection', delta: -1 };
+    case 'arrowright': return { action: 'move-selection', delta: 1 };
+    case 'm': return { action: 'toggle-sound' };
+    case 'h': return { action: 'howto' };
+    case 'escape': return { action: 'cancel' };
+    default: return null;
+  }
 }
-
-/** Human-readable control summary (help screen + README parity). */
-export const CONTROLS = [
-  ['Mouse', 'Click a card, then a lane. Click a ready unit to attack.'],
-  ['1–8', 'Select a card from your hand'],
-  ['Q / W / E', 'Play the selected card into the West / Court / East lane'],
-  ['A', 'Attack with every ready unit'],
-  ['Space / Enter', 'End turn (Enter also casts a selected spell)'],
-  ['← / →', 'Move hand selection'],
-  ['M', 'Toggle sound'],
-  ['H', 'How to play'],
-  ['Esc', 'Cancel selection / back'],
-];

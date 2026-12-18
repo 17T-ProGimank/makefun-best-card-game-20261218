@@ -1,535 +1,387 @@
-// main.js — Ember Court entry point: app state, screen routing, the
-// render loop, rival-turn pacing, event-to-effects translation, and all
-// player actions (mouse + keyboard). Simulation lives in duel-state /
-// combat / ai-rival; drawing lives in render-table / render-screens.
+// main.js — Ember Court II application shell.
+//
+// Owns the app state (screen, campaign, duel, selection), routes input
+// actions to the simulation, converts simulation events into sound and
+// particles, runs the rival's turn with a readable pause, and draws
+// the current screen each frame at a fixed 1280×720 logical size.
 
-import { CARD_BY_ID, RELIC_BY_ID, RIVALS } from './card-data.js';
+import { CARD_BY_ID, COURTS } from './card-data.js';
+import { createDuel, playCard, attack, endTurn, readyAttackers } from './duel-state.js';
+import { aiTakeTurn, forecastIntent } from './ai-rival.js';
 import {
-  applyDraftPick, clearSave, currentRival, duelSeed, loadCampaign,
-  newCampaign, recordResult, saveCampaign,
+  freshCampaign, loadCampaign, saveCampaign,
+  recordWin, recordLoss, takeSpoil,
 } from './campaign.js';
-import { aiStep } from './ai-rival.js';
-import { AudioSynth } from './audio-synth.js';
-import { canAttack, resolveAttack } from './combat.js';
-import { createDuel, drainEvents, endTurn, playBlocker, playCard } from './duel-state.js';
-import { attachInput } from './input-controls.js';
-import { ParticleField } from './particles.js';
-import { VIEW_H, VIEW_W } from './hud-panels.js';
-import { drawDuel, heroCentre, unitCentre } from './render-table.js';
-import { drawDefeat, drawDraft, drawHowTo, drawTitle, drawVictory } from './render-screens.js';
-import { stageShot } from './shot-staging.js';
+import { draftOffers } from './deck-builder.js';
+import { makeRng } from './rng.js';
+import { renderTable } from './render-table.js';
+import { renderTitle, renderHowto, renderVictory, renderDefeat } from './render-screens.js';
+import { LAYOUT } from './hud-panels.js';
+import { attachInput, keyAction } from './input-controls.js';
+import { makeFx, updateFx, drawFx, addFloater, addBurst, seedMotes } from './particles.js';
+import { sfx, isMuted, toggleMute } from './audio-synth.js';
+import { makeShotApp } from './shot-staging.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
-
 const params = new URLSearchParams(location.search);
 const shotName = params.get('shot');
-const shotSeed = Number(params.get('seed') || 1);
+const seedParam = Number(params.get('seed') || 1);
 
 const app = {
-  screen: 'title', // title | duel | draft | victory | defeat | howto
-  previousScreen: 'title',
-  mode: 'campaign', // campaign | quick
-  campaign: loadCampaign() || newCampaign((Date.now() % 2147483647) || 1),
-  duel: null,
-  draftOffers: null,
-  lastRival: RIVALS[0],
-  lastStats: { turnsTaken: 0, damageDealt: 0, cardsPlayed: 0, unitsSlain: 0, bestChain: 0, attacks: 0 },
-  selectedHand: -1,
-  hover: null,
+  screen: 'title',
+  campaign: loadCampaign() || freshCampaign(seedParam),
+  state: null,
+  forecast: null,
+  hits: [],
+  hoverHit: null,
+  pointer: { x: 0, y: 0 },
+  selectedIndex: null,
   inspectCard: null,
-  inspectUnit: null,
-  mouse: { x: -100, y: -100 },
-  hit: [],
-  banner: { text: '', alpha: 0 },
-  particles: new ParticleField(shotSeed * 31 + 7),
-  audio: new AudioSynth(),
-  muted: false,
-  t: 0,
-  frozen: false,
-  aiTimer: 0,
-  endTimer: -1,
-  resultRecorded: false,
+  inspectHint: 'Hover any card — yours or the rival’s face-up hand — to inspect it.',
+  message: null,
+  offers: null,
+  champion: false,
+  busy: false,
+  muted: isMuted(),
+  time: 0,
+  fx: makeFx(),
+  quick: false,
+  returnScreen: 'title',
 };
-app.muted = app.audio.muted;
+seedMotes(app.fx, 1280, 720);
 
-// ---------------------------------------------------------------------
-// Duel lifecycle
-// ---------------------------------------------------------------------
+if (shotName) {
+  Object.assign(app, makeShotApp(shotName, seedParam));
+  app.muted = false;
+}
 
 function announce(text) {
   if (statusEl) statusEl.textContent = text;
 }
 
-function startCampaignDuel() {
-  const rival = currentRival(app.campaign);
-  if (!rival) {
-    app.screen = 'title';
+function refreshForecast() {
+  if (app.state && !app.state.winner) app.forecast = forecastIntent(app.state);
+}
+
+function startDuel(courtIndex, quick = false) {
+  const seed = quick
+    ? Math.floor(Math.random() * 1e9)
+    : app.campaign.seed * 1000 + courtIndex * 37 + app.campaign.wins * 7 + app.campaign.losses;
+  app.quick = quick;
+  app.state = createDuel({
+    seed, courtIndex,
+    playerDeck: app.campaign.deck,
+    relics: app.campaign.relics,
+    quick,
+  });
+  app.screen = 'table';
+  app.selectedIndex = null;
+  app.inspectCard = null;
+  app.offers = null;
+  app.champion = false;
+  app.busy = false;
+  app.message = `${COURTS[courtIndex].name} — ${COURTS[courtIndex].edict.name}: ${COURTS[courtIndex].edict.text}`;
+  refreshForecast();
+  announce(`Duel started against ${COURTS[courtIndex].name}. Your turn.`);
+}
+
+// Convert simulation events since the last drain into fx + sound.
+function drainEvents() {
+  const state = app.state;
+  if (!state) return;
+  for (const event of state.events.splice(0)) {
+    const laneX = event.lane != null ? LAYOUT.laneCentres[event.lane] : 640;
+    if (event.type === 'hero-damage') {
+      const y = event.side === 'rival' ? 70 : 566;
+      addFloater(app.fx, 107, y, `-${event.amount}`, event.side === 'rival' ? '#fc8181' : '#feb2b2', 34);
+      app.fx.shake = Math.min(7, 2 + event.amount);
+      sfx.damage(event.amount);
+    } else if (event.type === 'hero-heal') {
+      addFloater(app.fx, 107, event.side === 'rival' ? 70 : 566, `+${event.amount}`, '#9ae6b4', 30);
+      sfx.heal();
+    } else if (event.type === 'hero-shield') {
+      addFloater(app.fx, 107, event.side === 'rival' ? 92 : 588, `SH +${event.amount}`, '#90cdf4', 26);
+      sfx.shield();
+    } else if (event.type === 'unit-damage') {
+      const y = event.side === 'rival' ? LAYOUT.rivalBoard.y + 60 : LAYOUT.yourBoard.y + 60;
+      addFloater(app.fx, laneX, y, `-${event.amount}`, '#ffd98a', 32);
+      addBurst(app.fx, laneX, y + 30, '#ffb347', 12);
+      sfx.damage(event.amount);
+    } else if (event.type === 'unit-death') {
+      const y = event.side === 'rival' ? LAYOUT.rivalBoard.y + 80 : LAYOUT.yourBoard.y + 80;
+      addBurst(app.fx, laneX, y, '#c792ff', 22);
+    } else if (event.type === 'attack') {
+      sfx.attack();
+    } else if (event.type === 'play') {
+      sfx.play();
+    } else if (event.type === 'draw' && event.side === 'you') {
+      sfx.draw();
+    }
+  }
+}
+
+function afterAction() {
+  drainEvents();
+  refreshForecast();
+  const state = app.state;
+  if (state && state.winner && app.screen === 'table') {
+    app.busy = true;
+    const won = state.winner === 'you';
+    setTimeout(() => {
+      app.busy = false;
+      if (won) {
+        sfx.victory();
+        app.champion = state.courtIndex === COURTS.length - 1 && !app.quick;
+        if (!app.quick) {
+          app.campaign = recordWin(app.campaign, state.courtIndex);
+          saveCampaign(app.campaign);
+          const rng = makeRng(`draft:${app.campaign.seed}:${state.courtIndex}:${app.campaign.wins}`);
+          app.offers = draftOffers(rng, app.campaign.relics, state.courtIndex);
+        } else {
+          app.offers = null;
+        }
+        app.screen = 'victory';
+        announce('Victory. Choose your spoils.');
+      } else {
+        sfx.defeat();
+        if (!app.quick) {
+          app.campaign = recordLoss(app.campaign);
+          saveCampaign(app.campaign);
+        }
+        app.screen = 'defeat';
+        announce('Defeat. Your deck is kept; rematch when ready.');
+      }
+    }, 900);
+  }
+}
+
+function tryPlay(lane) {
+  const state = app.state;
+  if (!state || app.selectedIndex == null || app.busy) return;
+  const result = playCard(state, 'you', app.selectedIndex, lane);
+  if (!result.ok) {
+    app.message = result.why;
+    sfx.error();
     return;
   }
-  app.mode = 'campaign';
-  app.duel = createDuel({
-    seed: duelSeed(app.campaign),
-    courtIndex: app.campaign.courtIndex,
-    playerDeck: app.campaign.deckIds,
-    playerRelics: app.campaign.relics,
-  });
-  beginDuelScreen(rival);
-}
-
-function startQuickDuel() {
-  app.mode = 'quick';
-  const courtIndex = Math.floor(Math.random() * RIVALS.length);
-  const rival = RIVALS[courtIndex];
-  app.duel = createDuel({
-    seed: (Date.now() % 2147483647) || 1,
-    courtIndex,
-    playerDeck: app.campaign.deckIds,
-    playerRelics: app.campaign.relics,
-  });
-  beginDuelScreen(rival);
-}
-
-function beginDuelScreen(rival) {
-  app.lastRival = rival;
-  app.screen = 'duel';
-  app.selectedHand = -1;
-  app.inspectCard = null;
-  app.inspectUnit = null;
-  app.draftOffers = null;
-  app.endTimer = -1;
-  app.resultRecorded = false;
-  app.aiTimer = 0;
-  app.particles.clear();
-  consumeEvents();
-  announce(`Duel against ${rival.name} in ${rival.court}. Your turn.`);
-}
-
-function finishDuel() {
-  const duel = app.duel;
-  const won = duel.winner === 'player';
-  app.lastStats = { ...duel.stats };
-  app.lastRival = duel.rivalDef;
-  if (app.mode === 'campaign' && !app.resultRecorded) {
-    app.resultRecorded = true;
-    app.draftOffers = recordResult(app.campaign, won, duel.stats);
-    saveCampaign(app.campaign);
-  }
-  app.screen = won ? 'victory' : 'defeat';
-  if (won) {
-    app.audio.win();
-    for (let i = 0; i < 5; i += 1) {
-      app.particles.burst(240 + i * 200, 180 + (i % 2) * 90,
-        ['#ffb52e', '#ff7a3c', '#c792ff', '#57d977', '#3cb6ff'][i], 34, 240);
-    }
-  } else {
-    app.audio.lose();
-  }
-  announce(won ? `Victory over ${app.lastRival.name}.` : `Defeated by ${app.lastRival.name}.`);
-}
-
-// ---------------------------------------------------------------------
-// Events -> particles, floating text, sound, banners
-// ---------------------------------------------------------------------
-
-function anchorFor(event) {
-  if (event.lane >= 0) return unitCentre(event.side, event.lane);
-  return heroCentre(event.side);
-}
-
-function consumeEvents() {
-  if (!app.duel) return;
-  for (const event of drainEvents(app.duel)) {
-    const anchor = event.side ? anchorFor(event) : { x: 640, y: 360 };
-    switch (event.kind) {
-      case 'damage':
-        app.particles.floatText(anchor.x, anchor.y - 62,
-          event.absorbed ? `⛨-${event.amount}` : `-${event.amount}`,
-          event.side === 'rival' ? '#ff8a5c' : '#ff5a4d', event.amount >= 6 ? 42 : 32);
-        app.particles.burst(anchor.x, anchor.y - 20, '#ff7a3c', 12, 150);
-        app.audio.hit(event.amount >= 6);
-        break;
-      case 'heal':
-        app.particles.floatText(anchor.x, anchor.y - 62, `+${event.amount} ♥`, '#9fe8b0', 30);
-        app.audio.heal();
-        break;
-      case 'shield':
-        app.particles.floatText(anchor.x, anchor.y - 62, `⛨ +${event.amount}`, '#8fd0ff', 28);
-        app.audio.shield();
-        break;
-      case 'play': {
-        const card = CARD_BY_ID[event.cardId];
-        app.particles.burst(anchor.x, anchor.y, card ? '#ffd34d' : '#ffffff', 14, 130);
-        app.audio.playCard(event.chain || 1);
-        if (event.chain >= 3) {
-          app.particles.floatText(anchor.x, anchor.y - 96, `RALLY ×${event.chain}`, '#c792ff', 30);
-        }
-        break;
-      }
-      case 'attack':
-        app.audio.attack();
-        break;
-      case 'death':
-        app.particles.burst(anchor.x, anchor.y, '#e8e2f2', 26, 200);
-        app.particles.ring(anchor.x, anchor.y, '#ffb52e');
-        app.audio.death();
-        break;
-      case 'shake':
-        app.particles.addShake(event.strength || 6);
-        break;
-      case 'banner':
-        if (event.text !== 'VICTORY' && event.text !== 'DEFEAT') {
-          app.banner = { text: event.text, alpha: 1.6 };
-        }
-        break;
-      default:
-        break;
-    }
-  }
-}
-
-// ---------------------------------------------------------------------
-// Player actions
-// ---------------------------------------------------------------------
-
-function tryPlaySelected(lane) {
-  const duel = app.duel;
-  if (!duel || app.selectedHand < 0) return false;
-  const blocker = playBlocker(duel, 'player', app.selectedHand, lane);
-  if (blocker) {
-    app.audio.error();
-    announce(`Cannot play that card: ${blocker}.`);
-    return false;
-  }
-  const ok = playCard(duel, 'player', app.selectedHand, lane);
-  if (ok) {
-    app.selectedHand = -1;
-    app.inspectCard = null;
-    consumeEvents();
-    checkDuelEnd();
-  }
-  return ok;
-}
-
-function tryAttack(lane) {
-  const duel = app.duel;
-  if (!duel || duel.active !== 'player' || !canAttack(duel, 'player', lane)) return false;
-  resolveAttack(duel, 'player', lane);
-  consumeEvents();
-  checkDuelEnd();
-  return true;
-}
-
-function attackAll() {
-  let any = false;
-  for (let lane = 0; lane < 3; lane += 1) {
-    if (canAttack(app.duel, 'player', lane)) any = tryAttack(lane) || any;
-  }
-  if (!any) app.audio.error();
-}
-
-function playerEndTurn() {
-  const duel = app.duel;
-  if (!duel || duel.active !== 'player' || duel.winner) return;
-  app.selectedHand = -1;
-  endTurn(duel);
-  app.aiTimer = 0.55;
-  app.audio.turn();
-  consumeEvents();
-  announce(`${duel.rival.name}\u2019s turn.`);
-}
-
-function checkDuelEnd() {
-  if (app.duel && app.duel.winner && app.endTimer < 0) {
-    app.endTimer = 1.7; // let the killing blow land visually
-    consumeEvents();
-  }
+  app.selectedIndex = null;
+  app.message = 'Click a ⚔ unit to attack, play more cards, or END TURN.';
+  afterAction();
 }
 
 function selectHand(index) {
-  const duel = app.duel;
-  if (!duel || !duel.player.hand[index]) return;
-  const card = CARD_BY_ID[duel.player.hand[index].id];
-  if (card.cost > duel.player.energy || duel.active !== 'player') {
-    app.audio.error();
-    announce(`${card.name} costs ${card.cost} energy; you have ${duel.player.energy}.`);
-    app.inspectCard = card;
-    app.inspectUnit = null;
+  const state = app.state;
+  if (!state || state.active !== 'you' || app.busy) return;
+  const cardId = state.you.hand[index];
+  if (!cardId) return;
+  const card = CARD_BY_ID[cardId];
+  app.inspectCard = card;
+  if (app.selectedIndex === index) {
+    // Second click casts a non-lane spell.
+    if (card.kind === 'spell' && card.target !== 'lane') { tryPlay(null); return; }
+    app.selectedIndex = null;
+    app.message = null;
     return;
   }
-  app.selectedHand = app.selectedHand === index ? -1 : index;
-  app.inspectCard = card;
-  app.inspectUnit = null;
-  app.audio.select();
-  announce(app.selectedHand >= 0
-    ? `${card.name} selected. Choose a lane.`
-    : `${card.name} deselected.`);
+  app.selectedIndex = index;
+  sfx.select();
+  if (card.cost > state.you.energy) {
+    app.message = `${card.name} needs ${card.cost} energy — you have ${state.you.energy}.`;
+  } else if (card.kind === 'unit') {
+    app.message = `${card.name} selected — click a glowing lane (or Q/W/E).`;
+  } else if (card.target === 'lane') {
+    app.message = `${card.name} selected — click the foe’s lane to strike.`;
+  } else {
+    app.message = `${card.name} selected — click it again (or Enter) to cast.`;
+  }
 }
 
-// ---------------------------------------------------------------------
-// Input dispatch
-// ---------------------------------------------------------------------
+function endPlayerTurn() {
+  const state = app.state;
+  if (!state || state.active !== 'you' || state.winner || app.busy) return;
+  app.selectedIndex = null;
+  app.busy = true;
+  sfx.endTurn();
+  endTurn(state, 'you');
+  drainEvents();
+  if (state.winner) { app.busy = false; afterAction(); return; }
+  app.message = `${state.court.name} is thinking… watch the forecast come true.`;
+  app.fx.banner = { text: `${state.court.name.toUpperCase()}’S TURN`, age: 0, life: 1.1, colour: '#feb2b2' };
+  setTimeout(() => {
+    aiTakeTurn(state, 'rival', state.court.skill);
+    app.busy = false;
+    if (!state.winner) {
+      app.message = `Your turn ${state.turn}. Forecast updated — block the open lanes.`;
+      app.fx.banner = { text: `YOUR TURN ${state.turn}`, age: 0, life: 1.0, colour: '#ffd98a' };
+    }
+    afterAction();
+  }, 850);
+}
 
-app.unlockAudio = () => app.audio.unlock();
-
-app.onHover = (region) => {
-  if (app.frozen) return;
-  app.hover = null;
-  if (!region) return;
-  if (region.action === 'handCard' && app.duel) {
-    app.hover = { kind: 'hand', index: region.index };
-    const inst = app.duel.player.hand[region.index];
-    if (inst) {
-      app.inspectCard = CARD_BY_ID[inst.id];
-      app.inspectUnit = null;
-    }
-  } else if (region.action === 'rivalCard' && app.duel) {
-    const inst = app.duel.rival.hand[region.index];
-    if (inst) {
-      app.inspectCard = CARD_BY_ID[inst.id];
-      app.inspectUnit = null;
-    }
-  } else if (region.action === 'unit' && app.duel) {
-    const unit = app.duel[region.side].board[region.lane];
-    if (unit) {
-      app.inspectCard = CARD_BY_ID[unit.id];
-      app.inspectUnit = unit;
-    }
-  } else if (region.action === 'fanCard') {
-    app.inspectCard = CARD_BY_ID[region.cardId];
-  } else if (region.action === 'draftCard') {
-    app.hover = { kind: 'draft', index: region.index };
-  } else if (region.action === 'relic') {
-    const relic = RELIC_BY_ID[region.relicId];
-    if (relic) announce(`${relic.name}: ${relic.text}`);
+function dispatch(event) {
+  if (shotName) return; // screenshot scenes are frozen
+  if (event.type === 'hover') {
+    const hit = event.hit;
+    if (hit && hit.data && hit.data.cardId) app.inspectCard = CARD_BY_ID[hit.data.cardId];
+    return;
   }
-};
+  if (event.type === 'key') {
+    const mapped = keyAction(event.key);
+    if (!mapped) return;
+    handleAction(mapped.action, mapped);
+    return;
+  }
+  if (event.type === 'click' && event.hit) {
+    handleAction(event.hit.action, event.hit.data || {});
+  }
+}
 
-app.handleAction = (region) => {
-  if (app.frozen) return;
-  const duel = app.duel;
-  switch (region.action) {
+function handleAction(action, data = {}) {
+  switch (action) {
     case 'campaign':
-      app.audio.click();
-      if (app.mode === 'quick' && (app.screen === 'victory' || app.screen === 'defeat')) startQuickDuel();
-      else startCampaignDuel();
+      startDuel(app.campaign.courtIndex, false);
       break;
-    case 'quickDuel':
-      app.audio.click();
-      startQuickDuel();
+    case 'quick': {
+      const courtIndex = Math.floor(Math.random() * COURTS.length);
+      startDuel(courtIndex, true);
       break;
-    case 'newCampaign':
-      app.audio.click();
-      clearSave();
-      app.campaign = newCampaign((Date.now() % 2147483647) || 1);
+    }
+    case 'rematch':
+      startDuel(app.state ? app.state.courtIndex : app.campaign.courtIndex, app.quick);
+      break;
+    case 'new-campaign':
+      app.campaign = freshCampaign(Math.floor(Math.random() * 1e6) + 1);
       saveCampaign(app.campaign);
-      startCampaignDuel();
-      break;
-    case 'title':
-      app.audio.click();
       app.screen = 'title';
-      app.campaign = loadCampaign() || app.campaign;
+      app.message = null;
       break;
-    case 'help':
-      app.audio.click();
-      app.previousScreen = app.screen;
+    case 'menu':
+      app.screen = 'title';
+      app.selectedIndex = null;
+      break;
+    case 'howto':
+      app.returnScreen = app.screen;
       app.screen = 'howto';
       break;
-    case 'back':
-      app.audio.click();
-      app.screen = app.previousScreen === 'howto' ? 'title' : app.previousScreen;
+    case 'toggle-sound':
+      app.muted = toggleMute();
+      if (!app.muted) sfx.select();
       break;
-    case 'sound':
-      app.muted = app.audio.toggleMute();
-      if (!app.muted) app.audio.click();
-      break;
-    case 'toDraft':
-      app.audio.draft();
-      app.screen = 'draft';
-      break;
-    case 'draftPick': {
-      const offer = app.draftOffers && app.draftOffers[region.index];
+    case 'draft': {
+      const offer = app.offers && app.offers[data.index];
       if (offer) {
-        applyDraftPick(app.campaign, offer);
+        app.campaign = takeSpoil(app.campaign, offer);
         saveCampaign(app.campaign);
-        app.draftOffers = null;
-        app.audio.draft();
-        announce(offer.kind === 'card'
-          ? `${CARD_BY_ID[offer.cardId].name} joins your deck.`
-          : `${RELIC_BY_ID[offer.relicId].name} is yours.`);
-        startCampaignDuel();
+        sfx.victory();
+      }
+      app.offers = null;
+      app.screen = 'title';
+      break;
+    }
+    case 'hand-card':
+      selectHand(data.index);
+      break;
+    case 'inspect-rival':
+    case 'rival-unit':
+      if (data.cardId) app.inspectCard = CARD_BY_ID[data.cardId];
+      if (app.selectedIndex != null && data.lane != null) tryPlay(data.lane);
+      break;
+    case 'lane':
+      tryPlay(data.lane);
+      break;
+    case 'your-unit': {
+      if (data.cardId) app.inspectCard = CARD_BY_ID[data.cardId];
+      const state = app.state;
+      if (state && state.active === 'you' && !app.busy && app.selectedIndex == null) {
+        const result = attack(state, 'you', data.lane);
+        if (!result.ok) { app.message = result.why; sfx.error(); }
+        else afterAction();
       }
       break;
     }
-    case 'draftCard':
-      app.handleAction({ action: 'draftPick', index: region.index });
+    case 'end-turn':
+      endPlayerTurn();
       break;
-    case 'handCard':
-      selectHand(region.index);
+    case 'select-index':
+      if (app.screen === 'table') selectHand(data.index);
       break;
-    case 'unit':
-      if (region.side === 'player' && app.selectedHand < 0) {
-        if (!tryAttack(region.lane)) {
-          const unit = duel.player.board[region.lane];
-          if (unit) {
-            app.inspectCard = CARD_BY_ID[unit.id];
-            app.inspectUnit = unit;
-          }
+    case 'play-lane':
+      if (app.screen === 'table') tryPlay(data.lane);
+      break;
+    case 'attack-all': {
+      const state = app.state;
+      if (state && state.active === 'you' && !app.busy) {
+        for (const lane of readyAttackers(state, 'you')) {
+          if (state.winner) break;
+          attack(state, 'you', lane);
         }
-      } else if (app.selectedHand >= 0) {
-        tryPlaySelected(region.lane);
-      } else if (duel) {
-        const unit = duel[region.side].board[region.lane];
-        if (unit) {
-          app.inspectCard = CARD_BY_ID[unit.id];
-          app.inspectUnit = unit;
-        }
+        afterAction();
       }
       break;
-    case 'lane':
-      if (app.selectedHand >= 0) tryPlaySelected(region.lane);
+    }
+    case 'confirm-or-end': {
+      if (app.screen !== 'table') break;
+      const state = app.state;
+      const card = app.selectedIndex != null ? CARD_BY_ID[state.you.hand[app.selectedIndex]] : null;
+      if (card && card.kind === 'spell' && card.target !== 'lane') tryPlay(null);
+      else endPlayerTurn();
       break;
-    case 'hero':
-      if (app.selectedHand >= 0 && region.side === 'rival') tryPlaySelected(-1);
+    }
+    case 'move-selection': {
+      const state = app.state;
+      if (!state || !state.you.hand.length) break;
+      const next = ((app.selectedIndex ?? -data.delta) + data.delta + state.you.hand.length)
+        % state.you.hand.length;
+      selectHand(next);
       break;
-    case 'endTurn':
-      playerEndTurn();
-      break;
-    case 'empty':
-      app.selectedHand = -1;
+    }
+    case 'cancel':
+      if (app.screen === 'howto') app.screen = app.returnScreen;
+      else if (app.selectedIndex != null) { app.selectedIndex = null; app.message = null; }
+      else if (app.screen === 'table') app.screen = 'title';
       break;
     default:
       break;
   }
-};
-
-app.handleKey = (key) => {
-  if (app.frozen) return;
-  if (key === 'm') {
-    app.handleAction({ action: 'sound' });
-    return;
-  }
-  if (key === 'h') {
-    app.handleAction({ action: app.screen === 'howto' ? 'back' : 'help' });
-    return;
-  }
-  if (key === 'escape') {
-    if (app.screen === 'howto') app.handleAction({ action: 'back' });
-    else app.selectedHand = -1;
-    return;
-  }
-  if (app.screen === 'title' && (key === 'enter' || key === 'space')) {
-    startCampaignDuel();
-    return;
-  }
-  if (app.screen === 'draft' && ['1', '2', '3'].includes(key)) {
-    app.handleAction({ action: 'draftPick', index: Number(key) - 1 });
-    return;
-  }
-  if (app.screen !== 'duel' || !app.duel) return;
-  const duel = app.duel;
-  if (/^[1-8]$/.test(key)) {
-    selectHand(Number(key) - 1);
-  } else if (key === 'q' || key === 'w' || key === 'e') {
-    tryPlaySelected({ q: 0, w: 1, e: 2 }[key]);
-  } else if (key === 'a') {
-    if (duel.active === 'player') attackAll();
-  } else if (key === 'space') {
-    playerEndTurn();
-  } else if (key === 'enter') {
-    if (app.selectedHand >= 0) {
-      const card = CARD_BY_ID[duel.player.hand[app.selectedHand].id];
-      if (card.type !== 'unit') tryPlaySelected(-1);
-      else playerEndTurn();
-    } else playerEndTurn();
-  } else if (key === 'left' || key === 'right') {
-    const n = duel.player.hand.length;
-    if (!n) return;
-    const delta = key === 'left' ? -1 : 1;
-    const next = app.selectedHand < 0
-      ? (delta > 0 ? 0 : n - 1)
-      : (app.selectedHand + delta + n) % n;
-    app.selectedHand = -1;
-    selectHand(next);
-  }
-};
-
-// ---------------------------------------------------------------------
-// Update + render loop
-// ---------------------------------------------------------------------
-
-function update(dt) {
-  if (app.frozen) return;
-  app.t += dt;
-  app.particles.spawnEmbers(VIEW_W, VIEW_H, 1);
-  app.particles.update(dt);
-  if (app.banner.alpha > 0) app.banner.alpha = Math.max(0, app.banner.alpha - dt * 0.85);
-  const duel = app.duel;
-  if (app.screen === 'duel' && duel) {
-    if (duel.winner) {
-      checkDuelEnd();
-      if (app.endTimer > 0) {
-        app.endTimer -= dt;
-        if (app.endTimer <= 0) finishDuel();
-      }
-    } else if (duel.active === 'rival') {
-      app.aiTimer -= dt;
-      if (app.aiTimer <= 0) {
-        const action = aiStep(duel, 'rival', duel.rivalDef.skill);
-        consumeEvents();
-        if (!action) {
-          endTurn(duel);
-          app.audio.turn();
-          consumeEvents();
-          announce(`Your turn ${duel.turn}. Energy ${duel.player.energy}.`);
-        } else {
-          app.aiTimer = 0.72;
-        }
-        checkDuelEnd();
-      }
-    }
-  }
 }
 
-function render() {
+attachInput(canvas, app, dispatch);
+
+function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+}
+window.addEventListener('resize', resize);
+resize();
+
+let lastTimestamp = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastTimestamp) / 1000);
+  lastTimestamp = now;
+  if (!shotName) {
+    app.time += dt;
+    updateFx(app.fx, dt, app.time);
   }
-  const scale = Math.min(width / VIEW_W, height / VIEW_H) * dpr;
-  const offsetX = (width * dpr - VIEW_W * scale) / 2;
-  const offsetY = (height * dpr - VIEW_H * scale) / 2;
+  const scale = Math.min(canvas.width / 1280, canvas.height / 720);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#0d0612';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const shake = app.particles.shakeOffset();
-  ctx.setTransform(scale, 0, 0, scale, offsetX + shake.x * scale, offsetY + shake.y * scale);
-  app.hit = [];
-  switch (app.screen) {
-    case 'duel': drawDuel(ctx, app); break;
-    case 'draft': drawDraft(ctx, app); break;
-    case 'victory': drawVictory(ctx, app); break;
-    case 'defeat': drawDefeat(ctx, app); break;
-    case 'howto': drawHowTo(ctx, app); break;
-    default: drawTitle(ctx, app); break;
-  }
-  app.particles.draw(ctx);
-}
-
-let lastTime = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
-  lastTime = now;
-  update(dt);
-  render();
+  const shakeX = app.fx.shake ? (Math.random() - 0.5) * app.fx.shake : 0;
+  const shakeY = app.fx.shake ? (Math.random() - 0.5) * app.fx.shake : 0;
+  ctx.setTransform(scale, 0, 0, scale,
+    (canvas.width - 1280 * scale) / 2 + shakeX * scale,
+    (canvas.height - 720 * scale) / 2 + shakeY * scale);
+  app.hits = [];
+  if (app.screen === 'title') renderTitle(ctx, app);
+  else if (app.screen === 'howto') renderHowto(ctx, app);
+  else if (app.screen === 'victory') renderVictory(ctx, app);
+  else if (app.screen === 'defeat') renderDefeat(ctx, app);
+  else renderTable(ctx, app);
+  drawFx(ctx, app.fx);
   requestAnimationFrame(frame);
 }
-
-attachInput(canvas, app);
-if (shotName) stageShot(app, shotName, shotSeed);
-announce('Ember Court — Duels of the Four Suits. Press Enter for the campaign, H for how to play.');
 requestAnimationFrame(frame);
+announce('Ember Court. Press Campaign to challenge the first court, or H for how to play.');

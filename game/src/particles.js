@@ -1,146 +1,100 @@
-// particles.js — candle embers, hit sparks, floating damage numbers and
-// screen shake. Purely cosmetic: driven by duel events, never feeds back
-// into the simulation. A fixed-step update keeps staged screenshots
-// deterministic when the shot stager pre-rolls the system.
+// particles.js — floating combat numbers, ember motes and screen shake.
+//
+// Pure presentation: the simulation emits events, main.js converts them
+// into floaters/bursts here. In screenshot mode time is frozen and a
+// few staged floaters are placed by hand.
 
-import { createRng } from './rng.js';
+export function makeFx() {
+  return { floaters: [], bursts: [], motes: [], shake: 0, banner: null };
+}
 
-export class ParticleField {
-  constructor(seed = 7) {
-    this.rng = createRng(seed);
-    this.particles = [];
-    this.floats = []; // floating text: damage, heal, banners-in-miniature
-    this.shake = 0;
-    this.time = 0;
-  }
+export function addFloater(fx, x, y, text, colour = '#ffffff', size = 30) {
+  fx.floaters.push({ x, y, text, colour, size, age: 0, life: 1.15 });
+}
 
-  /** Ambient candle embers drifting up across the table. */
-  spawnEmbers(width, height, count = 2) {
-    for (let i = 0; i < count; i += 1) {
-      if (this.particles.length > 420) return;
-      this.particles.push({
-        x: this.rng.next() * width,
-        y: height + 6,
-        vx: (this.rng.next() - 0.5) * 14,
-        vy: -(18 + this.rng.next() * 34),
-        life: 0,
-        maxLife: 4 + this.rng.next() * 5,
-        size: 1 + this.rng.next() * 2.4,
-        color: this.rng.pick(['#ffb52e', '#ff7a3c', '#ffd9b0', '#c792ff']),
-        kind: 'ember',
-      });
-    }
-  }
-
-  /** A burst of sparks at a point (card played, unit hit, death). */
-  burst(x, y, color, count = 16, speed = 150) {
-    for (let i = 0; i < count; i += 1) {
-      const angle = this.rng.next() * Math.PI * 2;
-      const v = speed * (0.3 + this.rng.next() * 0.9);
-      this.particles.push({
-        x, y,
-        vx: Math.cos(angle) * v,
-        vy: Math.sin(angle) * v - 40,
-        life: 0,
-        maxLife: 0.45 + this.rng.next() * 0.6,
-        size: 1.6 + this.rng.next() * 3,
-        color,
-        kind: 'spark',
-      });
-    }
-  }
-
-  /** A ring shockwave (big spells, lethal blows). */
-  ring(x, y, color) {
-    this.particles.push({
-      x, y, vx: 0, vy: 0, life: 0, maxLife: 0.55,
-      size: 8, color, kind: 'ring',
+export function addBurst(fx, x, y, colour = '#ffb347', count = 16) {
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+    const speed = 40 + Math.random() * 130;
+    fx.bursts.push({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 30,
+      colour, age: 0, life: 0.55 + Math.random() * 0.4, r: 2 + Math.random() * 3,
     });
   }
+}
 
-  /** Floating combat text that rises and fades. */
-  floatText(x, y, text, color = '#ffffff', size = 30) {
-    this.floats.push({
-      x, y, text, color, size, life: 0, maxLife: 1.25,
-      vx: (this.rng.next() - 0.5) * 22,
+export function seedMotes(fx, width, height, count = 42) {
+  fx.motes = [];
+  for (let i = 0; i < count; i++) {
+    fx.motes.push({
+      x: Math.random() * width, y: Math.random() * height,
+      r: 1 + Math.random() * 2.4, drift: 4 + Math.random() * 10,
+      phase: Math.random() * Math.PI * 2,
     });
   }
+}
 
-  /** Add screen shake energy (decays in update). */
-  addShake(strength) {
-    this.shake = Math.min(14, this.shake + strength);
+export function updateFx(fx, dt, time) {
+  for (const f of fx.floaters) { f.age += dt; f.y -= 42 * dt; }
+  fx.floaters = fx.floaters.filter((f) => f.age < f.life);
+  for (const p of fx.bursts) {
+    p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 190 * dt;
   }
-
-  /** Current shake offset for the renderer to translate by. */
-  shakeOffset() {
-    if (this.shake < 0.2) return { x: 0, y: 0 };
-    return {
-      x: (this.rng.next() - 0.5) * 2 * this.shake,
-      y: (this.rng.next() - 0.5) * 2 * this.shake,
-    };
+  fx.bursts = fx.bursts.filter((p) => p.age < p.life);
+  fx.shake = Math.max(0, fx.shake - dt * 26);
+  if (fx.banner) {
+    fx.banner.age += dt;
+    if (fx.banner.age > fx.banner.life) fx.banner = null;
   }
-
-  update(dt) {
-    this.time += dt;
-    this.shake = Math.max(0, this.shake - dt * 26);
-    for (const p of this.particles) {
-      p.life += dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      if (p.kind === 'spark') p.vy += 260 * dt;
-      if (p.kind === 'ember') p.x += Math.sin(this.time * 1.7 + p.y * 0.02) * 9 * dt;
-    }
-    this.particles = this.particles.filter((p) => p.life < p.maxLife);
-    for (const f of this.floats) {
-      f.life += dt;
-      f.x += f.vx * dt;
-      f.y -= 46 * dt;
-    }
-    this.floats = this.floats.filter((f) => f.life < f.maxLife);
+  for (const m of fx.motes) {
+    m.y -= m.drift * dt;
+    m.x += Math.sin(time * 0.7 + m.phase) * 7 * dt;
+    if (m.y < -6) { m.y = 726; m.x = Math.random() * 1280; }
   }
+}
 
-  draw(ctx) {
-    for (const p of this.particles) {
-      const t = p.life / p.maxLife;
-      const alpha = p.kind === 'ember' ? 0.55 * (1 - t) : 1 - t;
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, alpha);
-      if (p.kind === 'ring') {
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 4 * (1 - t) + 1;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size + t * 120, 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = p.color;
-        ctx.shadowColor = p.color;
-        ctx.shadowBlur = p.kind === 'ember' ? 8 : 5;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (p.kind === 'spark' ? 1 - t * 0.6 : 1), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-    for (const f of this.floats) {
-      const t = f.life / f.maxLife;
-      const pop = t < 0.16 ? 0.6 + (t / 0.16) * 0.55 : 1.15 - (t - 0.16) * 0.18;
-      ctx.save();
-      ctx.globalAlpha = t > 0.72 ? 1 - (t - 0.72) / 0.28 : 1;
-      ctx.font = `900 ${Math.round(f.size * pop)}px Georgia, 'Times New Roman', serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = 6;
-      ctx.strokeStyle = 'rgba(12,6,4,0.88)';
-      ctx.strokeText(f.text, f.x, f.y);
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, f.x, f.y);
-      ctx.restore();
-    }
+export function drawFx(ctx, fx) {
+  for (const m of fx.motes) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#ffcf8a';
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
-
-  clear() {
-    this.particles = [];
-    this.floats = [];
-    this.shake = 0;
+  for (const p of fx.bursts) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);
+    ctx.fillStyle = p.colour;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  for (const f of fx.floaters) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - (f.age / f.life) ** 2);
+    ctx.font = `900 ${f.size}px Georgia, serif`;
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(10,4,16,0.9)';
+    ctx.strokeText(f.text, f.x, f.y);
+    ctx.fillStyle = f.colour;
+    ctx.fillText(f.text, f.x, f.y);
+    ctx.restore();
+  }
+  if (fx.banner) {
+    const b = fx.banner;
+    const alpha = Math.min(1, b.age * 5, (b.life - b.age) * 3);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.fillStyle = 'rgba(16,6,26,0.78)';
+    ctx.fillRect(0, 318, 1280, 84);
+    ctx.fillStyle = b.colour || '#ffd98a';
+    ctx.font = '900 44px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.text, 640, 372);
+    ctx.restore();
   }
 }

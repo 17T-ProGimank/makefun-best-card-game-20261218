@@ -1,128 +1,67 @@
-// campaign.js — the five-court campaign: progress, deck growth through
-// drafts, relic collection, and localStorage persistence. A campaign is
-// a plain object so it serialises straight to storage.
+// campaign.js — five-court campaign progress and localStorage saves.
+//
+// A run: clear Court I → V, drafting one spoil after each court.
+// Losing a court keeps the drafted deck and relics, so the campaign is
+// a climb rather than a wall. Progress persists in localStorage; the
+// module degrades gracefully where storage is unavailable.
 
-import { RIVALS, STARTER_DECK, expandRecipe } from './card-data.js';
-import { draftOffer } from './deck-builder.js';
-import { createRng, deriveSeed } from './rng.js';
+import { STARTER_DECK, applySpoil } from './deck-builder.js';
+import { COURTS } from './card-data.js';
 
-export const SAVE_KEY = 'ember-court-save-v1';
-export const COURTS = RIVALS.length;
+const SAVE_KEY = 'ember-court-2-campaign';
 
-/** A brand-new campaign at Court I with the starter deck. */
-export function newCampaign(seed = 1) {
+export function freshCampaign(seed = 1) {
   return {
-    version: 1,
     seed,
     courtIndex: 0, // next court to challenge
-    deckIds: expandRecipe(STARTER_DECK),
+    deck: STARTER_DECK.slice(),
     relics: [],
     wins: 0,
     losses: 0,
-    duelsPlayed: 0,
-    bestCourt: 0, // furthest court reached (for the title screen)
+    cleared: [], // court indexes beaten at least once
     champion: false,
-    totals: { damageDealt: 0, cardsPlayed: 0, unitsSlain: 0, bestChain: 0 },
-    history: [], // {court, result, turns} per duel
   };
 }
 
-/** The rival the campaign faces next, or null when champion. */
-export function currentRival(campaign) {
-  return campaign.courtIndex < COURTS ? RIVALS[campaign.courtIndex] : null;
-}
-
-/** Deterministic seed for the next duel of this campaign. */
-export function duelSeed(campaign) {
-  return deriveSeed(campaign.seed, `duel-${campaign.duelsPlayed}-court-${campaign.courtIndex}`);
-}
-
-/**
- * Record a finished duel. On a win the court advances and a draft offer
- * is generated (unless that was the final court). Returns the offer
- * array or null.
- */
-export function recordResult(campaign, won, stats) {
-  const court = campaign.courtIndex;
-  campaign.duelsPlayed += 1;
-  campaign.history.push({ court, result: won ? 'win' : 'loss', turns: stats.turnsTaken });
-  campaign.totals.damageDealt += stats.damageDealt;
-  campaign.totals.cardsPlayed += stats.cardsPlayed;
-  campaign.totals.unitsSlain += stats.unitsSlain;
-  campaign.totals.bestChain = Math.max(campaign.totals.bestChain, stats.bestChain);
-  if (!won) {
-    campaign.losses += 1;
-    return null;
-  }
-  campaign.wins += 1;
-  campaign.courtIndex += 1;
-  campaign.bestCourt = Math.max(campaign.bestCourt, campaign.courtIndex);
-  if (campaign.courtIndex >= COURTS) {
-    campaign.champion = true;
-    return null;
-  }
-  const rng = createRng(deriveSeed(campaign.seed, `draft-${court}`));
-  return draftOffer(rng, campaign.relics, court);
-}
-
-/** Apply a chosen draft pick to the campaign deck/relics. */
-export function applyDraftPick(campaign, pick) {
-  if (!pick) return;
-  if (pick.kind === 'card') campaign.deckIds.push(pick.cardId);
-  else if (pick.kind === 'relic' && !campaign.relics.includes(pick.relicId)) {
-    campaign.relics.push(pick.relicId);
-  }
-}
-
-/** Progress pips for the HUD: one entry per court. */
-export function courtPips(campaign) {
-  return RIVALS.map((rival, i) => ({
-    rival,
-    state: i < campaign.courtIndex ? 'cleared'
-      : i === campaign.courtIndex ? 'current' : 'locked',
-  }));
-}
-
-/** Save to localStorage when available (no-op headless). */
-export function saveCampaign(campaign, storage) {
+export function loadCampaign() {
   try {
-    const store = storage ?? globalThis.localStorage;
-    if (store) store.setItem(SAVE_KEY, JSON.stringify(campaign));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Load a saved campaign, or null when absent/corrupt. */
-export function loadCampaign(storage) {
-  try {
-    const store = storage ?? globalThis.localStorage;
-    if (!store) return null;
-    const raw = store.getItem(SAVE_KEY);
+    const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed.version !== 1 || !Array.isArray(parsed.deckIds)) return null;
-    return { ...newCampaign(parsed.seed ?? 1), ...parsed };
+    const data = JSON.parse(raw);
+    if (!data || !Array.isArray(data.deck) || typeof data.courtIndex !== 'number') return null;
+    return { ...freshCampaign(data.seed || 1), ...data };
   } catch {
     return null;
   }
 }
 
-/** Wipe the save (New Campaign from the title screen). */
-export function clearSave(storage) {
+export function saveCampaign(campaign) {
   try {
-    const store = storage ?? globalThis.localStorage;
-    if (store) store.removeItem(SAVE_KEY);
+    localStorage.setItem(SAVE_KEY, JSON.stringify(campaign));
   } catch {
-    // storage unavailable; nothing to clear
+    // Private mode / storage full: the run simply does not persist.
   }
 }
 
-/** One-line campaign summary for title/victory screens. */
-export function campaignSummary(campaign) {
-  if (campaign.champion) return 'Champion of the Ember Court — all five courts cleared.';
-  const rival = currentRival(campaign);
-  return `Court ${campaign.courtIndex + 1} of ${COURTS}: ${rival.name} awaits. `
-    + `${campaign.wins} wins, ${campaign.deckIds.length}-card deck, ${campaign.relics.length} relics.`;
+export function recordWin(campaign, courtIndex) {
+  const next = { ...campaign, wins: campaign.wins + 1 };
+  if (!next.cleared.includes(courtIndex)) next.cleared = [...next.cleared, courtIndex];
+  next.courtIndex = Math.min(COURTS.length - 1, courtIndex + 1);
+  if (courtIndex === COURTS.length - 1) next.champion = true;
+  return next;
+}
+
+export function recordLoss(campaign) {
+  return { ...campaign, losses: campaign.losses + 1 };
+}
+
+export function takeSpoil(campaign, offer) {
+  const { deck, relics } = applySpoil(campaign.deck, campaign.relics, offer);
+  return { ...campaign, deck, relics };
+}
+
+export function courtStatus(campaign, index) {
+  if (campaign.cleared.includes(index)) return 'cleared';
+  if (index === campaign.courtIndex) return 'next';
+  return 'locked';
 }

@@ -1,265 +1,162 @@
-// card-data.js — the Ember Court card pool, suits, rivals and relics.
-// Four suits, each with a colour, an icon glyph and a mechanical identity:
-//   Ember  — direct damage and Burn (damage over the turn boundary)
-//   Tide   — drawing cards and Shield (absorbs damage before life)
-//   Thorn  — Guard units and Mend (healing hero and units)
-//   Star   — Rally chains: same-suit cards played in a row grow stronger
-// 36 unique cards: 24 units, 9 spells, 3 relic-cards. Every card names a
-// procedural art motif (`art`) that render-cards.js draws on canvas, so
-// no two cards look alike and no image files are needed.
+// card-data.js — the Ember Court II card pool, suits, courts and relics.
+//
+// 45 unique cards across four suits. Each suit reads by colour AND by
+// shape (diamond / wave / club / star) so it survives a thumbnail and
+// colour-blind vision alike:
+//   Ember (orange diamond) — Burn and Pierce, aggression
+//   Tide  (blue wave)      — Draw and Shield, tempo
+//   Thorn (green club)     — Guard and Mend, endurance
+//   Star  (violet star)    — Rally chains, sequencing
+//
+// Card fields: id, name, suit, kind ('unit'|'spell'), cost, atk, hp,
+// keywords, effect numbers (burn / pierce / mend / draw / shield /
+// damage / heal), rarity, motif (procedural-art key), flavour text.
 
 export const SUITS = {
-  ember: {
-    id: 'ember',
-    name: 'Ember',
-    icon: '◆',
-    color: '#ff7a3c',
-    dark: '#7a2d12',
-    light: '#ffd9b0',
-    motto: 'Burn the court down.',
-  },
-  tide: {
-    id: 'tide',
-    name: 'Tide',
-    icon: '≈',
-    color: '#3cb6ff',
-    dark: '#144a73',
-    light: '#c4ecff',
-    motto: 'Drown them in answers.',
-  },
-  thorn: {
-    id: 'thorn',
-    name: 'Thorn',
-    icon: '♣',
-    color: '#57d977',
-    dark: '#1d5c2e',
-    light: '#d2ffd9',
-    motto: 'Root, guard, outlast.',
-  },
-  star: {
-    id: 'star',
-    name: 'Star',
-    icon: '★',
-    color: '#c792ff',
-    dark: '#4b2a7a',
-    light: '#eedcff',
-    motto: 'Chain the constellations.',
-  },
+  ember: { name: 'Ember', glyph: '◆', colour: '#ff8a3c', deep: '#7a2d08', role: 'Burn & Pierce' },
+  tide:  { name: 'Tide',  glyph: '≈', colour: '#4db8ff', deep: '#0b3d63', role: 'Draw & Shield' },
+  thorn: { name: 'Thorn', glyph: '♣', colour: '#5fd97a', deep: '#14532a', role: 'Guard & Mend' },
+  star:  { name: 'Star',  glyph: '★', colour: '#c792ff', deep: '#3d1a66', role: 'Rally chains' },
 };
 
-export const SUIT_ORDER = ['ember', 'tide', 'thorn', 'star'];
-
-export const RARITIES = {
-  common: { name: 'Common', frame: '#9aa3ad', gem: '#cfd6dd' },
-  rare: { name: 'Rare', frame: '#4da3ff', gem: '#bfe0ff' },
-  epic: { name: 'Epic', frame: '#c792ff', gem: '#eedcff' },
-  legend: { name: 'Legend', frame: '#ffb52e', gem: '#fff0c2' },
+export const KEYWORD_HELP = {
+  Guard: 'Foes in this lane must strike this unit first.',
+  Pierce: 'Excess damage spills onto the rival hero.',
+  Burn: 'Sets the struck foe burning at end of turn.',
+  Mend: 'Heals your hero when played.',
+  Draw: 'Draw cards when played.',
+  Rally: '+1/+1 per same-suit card played earlier this turn.',
+  Shield: 'Absorbs damage before life or health.',
 };
 
-// Keyword glossary shown in How to Play and the inspect panel.
-//   guard  — opposing units in this lane must attack this unit first
-//   pierce — excess damage past a killed unit carries to the hero
-//   burn   — at the start of its owner's turn the unit takes burn damage
-//   mend   — heals when played (hero and/or friendly units)
-//   draw   — draw extra cards when played
-//   rally  — gains +1/+1 for each same-suit card played earlier this turn
-//   shield — a bubble that absorbs damage before health/life
-export const KEYWORDS = {
-  guard: 'Guard — enemies in this lane must strike this unit first.',
-  pierce: 'Pierce — excess damage carries through to the hero.',
-  burn: 'Burn — takes damage at the start of its owner\u2019s turn.',
-  mend: 'Mend — restores life when played.',
-  draw: 'Draw — draw extra cards when played.',
-  rally: 'Rally — +1/+1 per same-suit card played earlier this turn.',
-  shield: 'Shield — absorbs damage before health or life.',
-};
-
-function unit(id, name, suit, cost, atk, hp, rarity, art, keywords, text, extra = {}) {
-  return { id, name, suit, cost, atk, hp, rarity, art, keywords, text, type: 'unit', ...extra };
+function unit(id, name, suit, cost, atk, hp, keywords, rarity, motif, text, extra = {}) {
+  return { id, name, suit, kind: 'unit', cost, atk, hp, keywords, rarity, motif, text, ...extra };
 }
-function spell(id, name, suit, cost, rarity, art, keywords, text, effect) {
-  return { id, name, suit, cost, atk: 0, hp: 0, rarity, art, keywords, text, type: 'spell', effect };
-}
-function relicCard(id, name, suit, cost, rarity, art, text, effect) {
-  return { id, name, suit, cost, atk: 0, hp: 0, rarity, art, keywords: [], text, type: 'relic', effect };
+function spell(id, name, suit, cost, rarity, motif, text, extra = {}) {
+  return { id, name, suit, kind: 'spell', cost, atk: 0, hp: 0, keywords: [], rarity, motif, text, ...extra };
 }
 
 export const CARDS = [
-  // ---- Ember: fire, burn, pierce -------------------------------------
-  unit('cinder-imp', 'Cinder Imp', 'ember', 1, 2, 1, 'common', 'imp', [],
-    'A spark with opinions.'),
-  unit('ash-lancer', 'Ash Lancer', 'ember', 2, 3, 2, 'common', 'knight', ['pierce'],
-    'Pierce. Its lance never cools.'),
-  unit('coal-hound', 'Coal Hound', 'ember', 2, 2, 3, 'common', 'hound', ['burn'],
-    'Burn 1 to the foe it bites.'),
-  unit('furnace-knight', 'Furnace Knight', 'ember', 4, 5, 4, 'rare', 'knight', ['pierce'],
-    'Pierce. Armour like a kiln door.'),
-  unit('magma-golem', 'Magma Golem', 'ember', 5, 6, 7, 'epic', 'golem', ['guard'],
-    'Guard. Slow, then suddenly everywhere.'),
-  unit('pyre-dragon', 'Pyre Dragon', 'ember', 6, 8, 6, 'legend', 'dragon', ['pierce', 'burn'],
-    'Pierce. Burn 2. The court\u2019s last candle.'),
-  spell('kindle', 'Kindle', 'ember', 1, 'common', 'flame', [],
-    'Deal 2 damage to a lane\u2019s foe.', { kind: 'damageLane', amount: 2 }),
-  spell('wildfire', 'Wildfire', 'ember', 3, 'rare', 'flame', ['burn'],
-    'Deal 2 damage to ALL rival units. Burn 1.', { kind: 'damageAllUnits', amount: 2, burn: 1 }),
-  spell('meteor-edict', 'Meteor Edict', 'ember', 5, 'epic', 'meteor', [],
-    'Deal 6 damage to the rival hero.', { kind: 'damageHero', amount: 6 }),
+  // ---- Ember: burn the board, pierce the hero -----------------------
+  unit('coal-hound', 'Coal Hound', 'ember', 1, 2, 1, ['Burn'], 'Common', 'hound', 'Burn 1. Loyal. Warm.', { burn: 1 }),
+  unit('spark-imp', 'Spark Imp', 'ember', 1, 1, 2, ['Pierce'], 'Common', 'imp', 'Pierce. Small, rude, everywhere.'),
+  unit('ash-squire', 'Ash Squire', 'ember', 2, 2, 3, [], 'Common', 'squire', 'Holds the banner. And the matches.'),
+  unit('cinder-archer', 'Cinder Archer', 'ember', 2, 3, 2, ['Pierce'], 'Common', 'archer', 'Pierce. Arrows arrive pre-lit.'),
+  unit('furnace-knight', 'Furnace Knight', 'ember', 4, 5, 4, ['Burn'], 'Rare', 'knight', 'Burn 2. The armour is the furnace.', { burn: 2 }),
+  unit('magma-brute', 'Magma Brute', 'ember', 5, 6, 5, ['Pierce'], 'Rare', 'brute', 'Pierce. Diplomacy, melted.'),
+  unit('phoenix-herald', 'Phoenix Herald', 'ember', 5, 4, 6, ['Burn', 'Mend'], 'Epic', 'phoenix', 'Burn 2. Mend 3. Death is a draft.', { burn: 2, mend: 3 }),
+  unit('pyre-dragon', 'Pyre Dragon', 'ember', 6, 7, 6, ['Pierce', 'Burn'], 'Legend', 'dragon', 'Pierce. Burn 2. The court’s last candle.', { burn: 2 }),
+  spell('kindle', 'Kindle', 'ember', 1, 'Common', 'flame', 'Deal 2 damage to a foe in a lane. Burn 1.', { damage: 2, burn: 1, target: 'lane' }),
+  spell('wildfire', 'Wildfire', 'ember', 3, 'Rare', 'wildfire', 'Deal 2 damage to ALL rival units. Burn 1.', { damage: 2, burn: 1, target: 'all' }),
+  spell('meteor-edict', 'Meteor Edict', 'ember', 4, 'Epic', 'meteor', 'Deal 5 damage to the rival hero.', { damage: 5, target: 'hero' }),
+  spell('ember-rain', 'Ember Rain', 'ember', 2, 'Rare', 'rain', 'Deal 1 damage to ALL rival units. Draw 1.', { damage: 1, draw: 1, target: 'all' }),
 
-  // ---- Tide: draw, shield, tempo --------------------------------------
-  unit('tide-sprite', 'Tide Sprite', 'tide', 1, 1, 2, 'common', 'sprite', ['draw'],
-    'Draw 1 when played.'),
-  unit('reef-warden', 'Reef Warden', 'tide', 3, 2, 5, 'common', 'crab', ['guard', 'shield'],
-    'Guard. Shield 2.'),
-  unit('mist-serpent', 'Mist Serpent', 'tide', 3, 4, 3, 'rare', 'serpent', [],
-    'It is only weather, until it bites.'),
-  unit('pearl-oracle', 'Pearl Oracle', 'tide', 4, 3, 5, 'rare', 'oracle', ['draw'],
-    'Draw 2 when played.'),
-  unit('abyss-whale', 'Abyss Whale', 'tide', 6, 7, 9, 'legend', 'whale', ['guard', 'shield'],
-    'Guard. Shield 3. The deep, attending court.'),
-  spell('undertow', 'Undertow', 'tide', 2, 'common', 'wave', [],
-    'Deal 3 damage to a lane\u2019s foe.', { kind: 'damageLane', amount: 3 }),
-  spell('glass-tide', 'Glass Tide', 'tide', 2, 'rare', 'wave', ['shield', 'draw'],
-    'Shield 4 on your hero. Draw 1.', { kind: 'shieldHero', amount: 4, draw: 1 }),
-  spell('floodgate', 'Floodgate', 'tide', 4, 'epic', 'gate', [],
-    'Deal 4 damage to ALL rival units.', { kind: 'damageAllUnits', amount: 4 }),
+  // ---- Tide: draw cards, hide behind shield -------------------------
+  unit('reef-warden', 'Reef Warden', 'tide', 2, 2, 4, ['Guard', 'Shield'], 'Common', 'warden', 'Guard. Shield 2. The reef remembers.', { shield: 2 }),
+  unit('tide-sprite', 'Tide Sprite', 'tide', 1, 1, 2, ['Draw'], 'Common', 'sprite', 'Draw 1. Giggles in currents.', { draw: 1 }),
+  unit('harbour-golem', 'Harbour Golem', 'tide', 4, 3, 7, ['Guard'], 'Rare', 'golem', 'Guard. Moored to the lane.'),
+  unit('storm-singer', 'Storm Singer', 'tide', 3, 3, 3, ['Draw', 'Shield'], 'Rare', 'singer', 'Draw 1. Shield 2. Sings the tide in.', { draw: 1, shield: 2 }),
+  unit('abyss-whale', 'Abyss Whale', 'tide', 6, 6, 8, ['Guard', 'Shield'], 'Legend', 'whale', 'Guard. Shield 3. The deep, visiting.', { shield: 3 }),
+  unit('mist-duellist', 'Mist Duellist', 'tide', 3, 4, 3, ['Pierce'], 'Common', 'duellist', 'Pierce. You saw nothing.'),
+  unit('pearl-oracle', 'Pearl Oracle', 'tide', 4, 2, 5, ['Draw'], 'Epic', 'oracle', 'Draw 2. The pearl has opinions.', { draw: 2 }),
+  unit('breaker-crab', 'Breaker Crab', 'tide', 2, 3, 3, ['Shield'], 'Common', 'crab', 'Shield 2. Sideways, but certain.', { shield: 2 }),
+  spell('glass-tide', 'Glass Tide', 'tide', 2, 'Rare', 'wave', 'Shield 4 on your hero. Draw 1.', { shield: 4, draw: 1, target: 'self' }),
+  spell('undertow', 'Undertow', 'tide', 2, 'Common', 'undertow', 'Deal 3 damage to a foe in a lane.', { damage: 3, target: 'lane' }),
+  spell('deep-current', 'Deep Current', 'tide', 3, 'Rare', 'current', 'Draw 3 cards.', { draw: 3, target: 'self' }),
+  spell('floodgate', 'Floodgate', 'tide', 4, 'Epic', 'flood', 'Deal 4 damage to a foe in a lane. Shield 3.', { damage: 4, shield: 3, target: 'lane' }),
 
-  // ---- Thorn: guard, mend, growth --------------------------------------
-  unit('briar-squire', 'Briar Squire', 'thorn', 1, 1, 3, 'common', 'squire', ['guard'],
-    'Guard. Small shield, large heart.'),
-  unit('moss-stag', 'Moss Stag', 'thorn', 3, 3, 5, 'common', 'stag', ['mend'],
-    'Mend 2: heal your hero when played.'),
-  unit('thorn-druid', 'Thorn Druid', 'thorn', 3, 2, 4, 'rare', 'druid', ['mend'],
-    'Mend: heal all your units 2.', { mendUnits: 2 }),
-  unit('ironbark', 'Ironbark Elder', 'thorn', 5, 5, 8, 'epic', 'treant', ['guard'],
-    'Guard. It remembers every axe.'),
-  unit('rose-fox', 'Rose Fox', 'thorn', 2, 3, 2, 'rare', 'fox', ['rally'],
-    'Rally. Thorns where the petals were.'),
-  unit('worldroot', 'Worldroot Titan', 'thorn', 6, 6, 11, 'legend', 'treant', ['guard', 'mend'],
-    'Guard. Mend 4: heal your hero.'),
-  spell('second-spring', 'Second Spring', 'thorn', 2, 'common', 'leaf', ['mend'],
-    'Heal your hero 5.', { kind: 'healHero', amount: 5 }),
-  spell('bramble-wall', 'Bramble Wall', 'thorn', 3, 'rare', 'wall', ['shield'],
-    'Shield 3 on all your units.', { kind: 'shieldUnits', amount: 3 }),
-  spell('overgrowth', 'Overgrowth', 'thorn', 4, 'epic', 'leaf', [],
-    'Your units gain +2/+2.', { kind: 'buffUnits', atk: 2, hp: 2 }),
+  // ---- Thorn: guard the lanes, mend the hero ------------------------
+  unit('briar-squire', 'Briar Squire', 'thorn', 1, 1, 3, ['Guard'], 'Common', 'squire', 'Guard. Mostly thorns, some squire.'),
+  unit('moss-stag', 'Moss Stag', 'thorn', 3, 3, 5, ['Guard', 'Mend'], 'Rare', 'stag', 'Guard. Mend 2. Antlers like a garden.', { mend: 2 }),
+  unit('rose-fox', 'Rose Fox', 'thorn', 2, 3, 2, ['Mend'], 'Common', 'fox', 'Mend 2. Smells wonderful. Bites.', { mend: 2 }),
+  unit('ironbark-elder', 'Ironbark Elder', 'thorn', 5, 5, 7, ['Guard'], 'Epic', 'elder', 'Guard. Older than the court.'),
+  unit('thorn-druid', 'Thorn Druid', 'thorn', 3, 2, 4, ['Mend', 'Draw'], 'Rare', 'druid', 'Mend 3. Draw 1. Prunes the wounded.', { mend: 3, draw: 1 }),
+  unit('worldroot-titan', 'Worldroot Titan', 'thorn', 6, 6, 9, ['Guard', 'Mend'], 'Legend', 'titan', 'Guard. Mend 4. The floor is roots now.', { mend: 4 }),
+  unit('nettle-imp', 'Nettle Imp', 'thorn', 1, 2, 1, ['Burn'], 'Common', 'imp', 'Burn 1. It stings for days.', { burn: 1 }),
+  unit('hedge-knight', 'Hedge Knight', 'thorn', 4, 4, 5, ['Guard', 'Shield'], 'Rare', 'knight', 'Guard. Shield 2. Sworn to the hedge.', { shield: 2 }),
+  spell('second-spring', 'Second Spring', 'thorn', 2, 'Common', 'spring', 'Heal your hero 5.', { heal: 5, target: 'self' }),
+  spell('bramble-wall', 'Bramble Wall', 'thorn', 2, 'Common', 'wall', 'Shield 5 on your hero.', { shield: 5, target: 'self' }),
+  spell('overgrowth', 'Overgrowth', 'thorn', 3, 'Rare', 'overgrowth', 'Heal your hero 4. Draw 1.', { heal: 4, draw: 1, target: 'self' }),
+  spell('thorn-volley', 'Thorn Volley', 'thorn', 3, 'Rare', 'volley', 'Deal 3 damage to a foe in a lane. Mend 2.', { damage: 3, mend: 2, target: 'lane' }),
 
-  // ---- Star: rally chains, combos ---------------------------------------
-  unit('spark-moth', 'Spark Moth', 'star', 1, 2, 1, 'common', 'moth', ['rally'],
-    'Rally. Drawn to brighter fires.'),
-  unit('comet-rider', 'Comet Rider', 'star', 3, 4, 3, 'rare', 'rider', ['rally', 'pierce'],
-    'Rally. Pierce.'),
-  unit('void-owl', 'Void Owl', 'star', 2, 2, 3, 'common', 'owl', ['draw'],
-    'Draw 1 when played. It has seen your hand.'),
-  unit('nova-herald', 'Nova Herald', 'star', 4, 5, 4, 'epic', 'herald', ['rally'],
-    'Rally. Announces the end, politely.'),
-  unit('eclipse-queen', 'Eclipse Queen', 'star', 6, 7, 7, 'legend', 'queen', ['rally', 'shield'],
-    'Rally. Shield 3. She dims the room to enter.'),
-  unit('starfall-archer', 'Starfall Archer', 'star', 3, 3, 3, 'rare', 'archer', [],
-    'Deals 2 damage to a lane\u2019s foe on arrival.', { arrivalDamage: 2 }),
-  spell('omen', 'Omen', 'star', 1, 'common', 'omen', ['draw'],
-    'Draw 2 cards.', { kind: 'draw', amount: 2 }),
-  spell('supernova', 'Supernova', 'star', 5, 'epic', 'nova', [],
-    'Deal 3 damage to ALL units. Draw 1.', { kind: 'damageAllBoth', amount: 3, draw: 1 }),
+  // ---- Star: rally chains reward sequencing -------------------------
+  unit('spark-moth', 'Spark Moth', 'star', 1, 2, 1, ['Rally'], 'Common', 'moth', 'Rally. Drawn to brighter fires.'),
+  unit('comet-rider', 'Comet Rider', 'star', 3, 4, 3, ['Rally'], 'Rare', 'rider', 'Rally. Arrives with the tailwind.'),
+  unit('nova-herald', 'Nova Herald', 'star', 4, 5, 4, ['Rally'], 'Epic', 'herald', 'Rally. Announces the end, politely.'),
+  unit('star-page', 'Star Page', 'star', 1, 1, 2, ['Rally', 'Draw'], 'Common', 'page', 'Rally. Draw 1. Carries the charts.', { draw: 1 }),
+  unit('eclipse-queen', 'Eclipse Queen', 'star', 6, 7, 7, ['Rally', 'Guard'], 'Legend', 'queen', 'Rally. Guard. The court goes dark.'),
+  unit('void-acolyte', 'Void Acolyte', 'star', 2, 2, 3, ['Rally', 'Shield'], 'Common', 'acolyte', 'Rally. Shield 2. Prays to the gap.', { shield: 2 }),
+  unit('astral-lancer', 'Astral Lancer', 'star', 4, 5, 3, ['Rally', 'Pierce'], 'Rare', 'lancer', 'Rally. Pierce. Lance first, questions later.'),
+  unit('moon-sentinel', 'Moon Sentinel', 'star', 3, 2, 6, ['Guard', 'Rally'], 'Rare', 'sentinel', 'Guard. Rally. Watches all three lanes.'),
+  spell('starfall', 'Starfall', 'star', 3, 'Rare', 'starfall', 'Deal 2 damage to ALL rival units.', { damage: 2, target: 'all' }),
+  spell('wish', 'Wish', 'star', 2, 'Common', 'wish', 'Draw 2 cards. Shield 2.', { draw: 2, shield: 2, target: 'self' }),
+  spell('supernova', 'Supernova', 'star', 5, 'Epic', 'supernova', 'Deal 4 damage to ALL rival units. Burn 1.', { damage: 4, burn: 1, target: 'all' }),
+  spell('lucky-star', 'Lucky Star', 'star', 1, 'Common', 'lucky', 'Draw 1. Heal your hero 2.', { draw: 1, heal: 2, target: 'self' }),
 
-  // ---- Relic-cards: permanent court treasures ---------------------------
-  relicCard('ember-crown', 'Ember Crown', 'ember', 3, 'epic', 'crown',
-    'Your units have +1 Attack.', { kind: 'relic', relicId: 'ember-crown' }),
-  relicCard('tide-chalice', 'Tide Chalice', 'tide', 3, 'epic', 'chalice',
-    'Draw an extra card each turn.', { kind: 'relic', relicId: 'tide-chalice' }),
-  relicCard('thorn-throne', 'Thorn Throne', 'thorn', 3, 'epic', 'throne',
-    'Heal your hero 2 each turn.', { kind: 'relic', relicId: 'thorn-throne' }),
+  // ---- Court neutrals: drafted by anyone ----------------------------
+  unit('candle-golem', 'Candle Golem', 'star', 3, 3, 5, ['Guard'], 'Common', 'golem', 'Guard. Melts, but slowly.'),
+  spell('court-feast', 'Court Feast', 'thorn', 3, 'Rare', 'feast', 'Heal your hero 6. Shield 2.', { heal: 6, shield: 2, target: 'self' }),
+  unit('gilded-herald', 'Gilded Herald', 'ember', 3, 3, 4, ['Draw'], 'Rare', 'herald', 'Draw 1. Announces itself.', { draw: 1 }),
 ];
 
 export const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c]));
+export const UNIT_COUNT = CARDS.filter((c) => c.kind === 'unit').length;
+export const SPELL_COUNT = CARDS.filter((c) => c.kind === 'spell').length;
 
-/** Cards offered in the between-court draft, by rarity weight. */
-export const DRAFT_POOL = CARDS.filter((c) => c.rarity !== 'common' || c.cost >= 2);
-
-/** Permanent relics a draft can also offer (distinct from relic-cards). */
+// Draft relics: permanent campaign bonuses, offered beside card spoils.
 export const RELICS = [
-  { id: 'ember-crown', name: 'Ember Crown', suit: 'ember', icon: '♛',
-    text: 'Your units have +1 Attack.' },
-  { id: 'tide-chalice', name: 'Tide Chalice', suit: 'tide', icon: '♕',
-    text: 'Draw an extra card each turn.' },
-  { id: 'thorn-throne', name: 'Thorn Throne', suit: 'thorn', icon: '♜',
-    text: 'Heal your hero 2 each turn.' },
-  { id: 'star-lens', name: 'Star Lens', suit: 'star', icon: '✦',
-    text: 'Rally chains grant +2/+2 instead of +1/+1.' },
-  { id: 'candle-heart', name: 'Candle Heart', suit: 'ember', icon: '♥',
-    text: '+6 maximum life, heal 6 now.' },
-  { id: 'glass-anchor', name: 'Glass Anchor', suit: 'tide', icon: '⚓',
-    text: 'Start each duel with Shield 6.' },
+  { id: 'ember-signet', name: 'Ember Signet', glyph: '◆', text: 'Your Burn deals +1.' },
+  { id: 'tide-pearl', name: 'Tide Pearl', glyph: '≈', text: 'Start each duel with Shield 4.' },
+  { id: 'thorn-crown', name: 'Thorn Crown', glyph: '♣', text: 'Your Mend and heals +2.' },
+  { id: 'star-chart', name: 'Star Chart', glyph: '★', text: 'Rally chains give +1 extra link.' },
+  { id: 'gilded-key', name: 'Gilded Key', glyph: '⚿', text: 'Draw +1 card on your first turn.' },
+  { id: 'candle-heart', name: 'Candle Heart', glyph: '♥', text: '+6 max life in every duel.' },
 ];
-export const RELIC_BY_ID = Object.fromEntries(RELICS.map((r) => [r.id, r]));
 
-/**
- * The five rival courts. Each rival has a hero portrait motif, a themed
- * deck recipe (card id -> copies), a life total, an AI skill level
- * (0 = careless, 1 = sharp) and taunts for the duel log.
- */
-export const RIVALS = [
+// The five rival courts. Each court also carries an EDICT: a named rule
+// modifier that applies to BOTH sides for that duel, shown on the title
+// screen and on the table so the player can plan around it.
+export const COURTS = [
   {
-    id: 'court-1', court: 'Court I — The Ash Parlour', name: 'Baron Cinders',
-    title: 'Keeper of Small Fires', portrait: 'baron', suit: 'ember',
-    life: 30, skill: 0.55,
-    taunt: 'Mind the rug. It cost more than you.',
-    deck: { 'cinder-imp': 3, 'ash-lancer': 3, 'coal-hound': 3, 'kindle': 2,
-      'briar-squire': 2, 'tide-sprite': 2, 'spark-moth': 2, 'furnace-knight': 2,
-      'omen': 1, 'wildfire': 1 },
+    name: 'Baron Cinders', title: 'Keeper of the Ash Parlour', place: 'The Ash Parlour',
+    suit: 'ember', life: 38, skill: 0.68, taunt: 'Mind the furniture. It burns.',
+    edict: { id: 'burn-plus', name: 'Ember Edict', text: 'All Burn deals +1 damage.' },
+    deck: ['coal-hound', 'spark-imp', 'ash-squire', 'cinder-archer', 'kindle', 'coal-hound',
+      'furnace-knight', 'ember-rain', 'cinder-archer', 'gilded-herald', 'wildfire',
+      'magma-brute', 'furnace-knight', 'kindle', 'phoenix-herald', 'meteor-edict'],
   },
   {
-    id: 'court-2', court: 'Court II — The Drowned Gallery', name: 'Lady Undertow',
-    title: 'Duchess of the Deep End', portrait: 'lady', suit: 'tide',
-    life: 25, skill: 0.5,
-    taunt: 'Darling, you are already underwater.',
-    deck: { 'tide-sprite': 2, 'reef-warden': 2, 'mist-serpent': 2, 'undertow': 2,
-      'void-owl': 2, 'glass-tide': 1, 'pearl-oracle': 1, 'briar-squire': 2,
-      'spark-moth': 2, 'cinder-imp': 2 },
+    name: 'Lady Undertow', title: 'Duchess of the Drowned Gallery', place: 'The Drowned Gallery',
+    suit: 'tide', life: 31, skill: 0.72, taunt: 'The tide always collects.',
+    edict: { id: 'shield-plus', name: 'Tide Edict', text: 'All Shield gains +1.' },
+    deck: ['tide-sprite', 'reef-warden', 'breaker-crab', 'undertow', 'glass-tide', 'tide-sprite',
+      'mist-duellist', 'storm-singer', 'reef-warden', 'deep-current', 'harbour-golem',
+      'pearl-oracle', 'floodgate', 'breaker-crab', 'storm-singer', 'abyss-whale'],
   },
   {
-    id: 'court-3', court: 'Court III — The Briar Conservatory', name: 'Warden Bramble',
-    title: 'Gardener of Last Resorts', portrait: 'warden', suit: 'thorn',
-    life: 34, skill: 0.7,
-    taunt: 'Everything here bites. Even the chairs.',
-    deck: { 'briar-squire': 3, 'moss-stag': 3, 'thorn-druid': 3, 'rose-fox': 2,
-      'second-spring': 2, 'bramble-wall': 2, 'ironbark': 2, 'coal-hound': 2, 'overgrowth': 1 },
+    name: 'Warden Bramble', title: 'Gardener of Last Resorts', place: 'The Briar Conservatory',
+    suit: 'thorn', life: 32, skill: 0.72, taunt: 'Everything here bites.',
+    edict: { id: 'mend-plus', name: 'Thorn Edict', text: 'All Mend and healing +1.' },
+    deck: ['briar-squire', 'rose-fox', 'nettle-imp', 'moss-stag', 'second-spring', 'briar-squire',
+      'thorn-druid', 'hedge-knight', 'bramble-wall', 'moss-stag', 'rose-fox', 'overgrowth',
+      'ironbark-elder', 'thorn-volley', 'court-feast', 'worldroot-titan'],
   },
   {
-    id: 'court-4', court: 'Court IV — The Observatory', name: 'Astrologer Vex',
-    title: 'Reader of Bad Omens', portrait: 'astrologer', suit: 'star',
-    life: 38, skill: 0.9,
-    taunt: 'I foresaw this. I brought snacks.',
-    deck: { 'spark-moth': 3, 'void-owl': 3, 'comet-rider': 3, 'starfall-archer': 3,
-      'omen': 2, 'nova-herald': 2, 'wildfire': 2, 'eclipse-queen': 1, 'supernova': 1,
-      'ash-lancer': 2, 'rose-fox': 2 },
+    name: 'Astrologer Vex', title: 'Reader of the Observatory', place: 'The Observatory',
+    suit: 'star', life: 34, skill: 0.82, taunt: 'I have seen your hand. Twice.',
+    edict: { id: 'rally-plus', name: 'Star Edict', text: 'Rally chains count +1 extra link.' },
+    deck: ['spark-moth', 'star-page', 'void-acolyte', 'comet-rider', 'wish', 'spark-moth',
+      'moon-sentinel', 'astral-lancer', 'starfall', 'nova-herald', 'star-page', 'lucky-star',
+      'comet-rider', 'candle-golem', 'supernova', 'eclipse-queen'],
   },
   {
-    id: 'court-5', court: 'Court V — The Ember Throne', name: 'The Candle King',
-    title: 'Sovereign of the Four Suits', portrait: 'king', suit: 'ember',
-    life: 50, skill: 0.95,
-    taunt: 'Four suits. One throne. Kneel or burn.',
-    deck: { 'cinder-imp': 2, 'ash-lancer': 3, 'coal-hound': 2, 'furnace-knight': 2,
-      'magma-golem': 2, 'pyre-dragon': 1, 'eclipse-queen': 1, 'floodgate': 1,
-      'mist-serpent': 2, 'ironbark': 2, 'nova-herald': 2, 'kindle': 2,
-      'comet-rider': 2, 'briar-squire': 2, 'reef-warden': 2, 'wildfire': 1 },
+    name: 'The Candle King', title: 'Sovereign of the Ember Throne', place: 'The Ember Throne',
+    suit: 'ember', life: 56, skill: 0.97, taunt: 'Kneel, or be kindling.',
+    edict: { id: 'throne-tax', name: 'Throne Edict', text: 'Each hero takes 1 damage at the start of their turn.' },
+    deck: ['coal-hound', 'furnace-knight', 'nova-herald', 'pyre-dragon', 'meteor-edict',
+      'phoenix-herald', 'eclipse-queen', 'wildfire', 'magma-brute', 'ironbark-elder',
+      'abyss-whale', 'supernova', 'cinder-archer', 'astral-lancer', 'court-feast', 'pyre-dragon'],
   },
 ];
 
-/** The player's starting deck recipe for a fresh campaign. */
-export const STARTER_DECK = {
-  'cinder-imp': 2, 'ash-lancer': 2, 'kindle': 2,
-  'tide-sprite': 2, 'reef-warden': 2, 'undertow': 1,
-  'briar-squire': 2, 'moss-stag': 2, 'second-spring': 1,
-  'spark-moth': 2, 'void-owl': 2, 'omen': 1,
-  'coal-hound': 1, 'rose-fox': 1, 'mist-serpent': 1,
-  'furnace-knight': 1, 'comet-rider': 1, 'starfall-archer': 1, 'thorn-druid': 1,
-};
-
-/** Expand a {cardId: copies} recipe into a flat list of card ids. */
-export function expandRecipe(recipe) {
-  const out = [];
-  for (const [id, copies] of Object.entries(recipe)) {
-    for (let i = 0; i < copies; i += 1) out.push(id);
-  }
-  return out;
-}
+export const LANE_NAMES = ['West Lane', 'Court Lane', 'East Lane'];

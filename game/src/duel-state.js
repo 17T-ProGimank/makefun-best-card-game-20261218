@@ -1,380 +1,239 @@
-// duel-state.js — creating a duel and the turn machine: draw, play cards,
-// chain Rally combos, end the turn. Combat maths lives in combat.js;
-// this module owns hands, energy, decks and card-play effects.
+// duel-state.js — the three-lane duel simulation.
+//
+// Rules in one paragraph: each side has a hero (life + shield), a deck,
+// a face-up hand, and one unit slot in each of three lanes (West,
+// Court, East). Energy grows by 1 each of your turns (max 6) and
+// refills. A unit may attack the turn it arrives, once per turn: it
+// strikes the foe across its lane, or the rival hero if that lane is
+// empty (a Guard unit must be struck first — with one slot per lane
+// that simply means you cannot bypass the unit standing there).
+// Same-suit cards played back-to-back build a Rally chain. Fatigue
+// after one reshuffle guarantees every duel ends.
 
-import { CARD_BY_ID, RIVALS, STARTER_DECK } from './card-data.js';
-import { buildDeck, openingHand, sortHand } from './deck-builder.js';
+import { CARD_BY_ID, COURTS, LANE_NAMES } from './card-data.js';
+import { makeRng, shuffle } from './rng.js';
 import {
-  LANES, applyBurn, checkWinner, damageHero, damageUnit, emit, foeOf,
-  healHero, healUnit, logLine, shieldHero, sweepDead,
+  otherSide, logLine, damageHero, healHero, gainShield,
+  damageUnit, applyBurn, tickBurn, rallyLinks, edictIs,
 } from './combat.js';
-import { clamp, createRng } from './rng.js';
 
 export const MAX_ENERGY = 6;
 export const HAND_LIMIT = 8;
-export const STARTING_HAND = 5;
 
-/** One side of the table. */
-function createSide({ name, title, portrait, suit, life, deckIds, relics, rng }) {
-  const deck = buildDeck(deckIds, rng);
-  const side = {
-    name, title, portrait, suit,
-    life, maxLife: life,
-    energy: 0, maxEnergy: 0,
-    deck, hand: [], discard: [],
-    board: [null, null, null],
-    shield: 0,
-    relics: relics.slice(),
-    fatigue: 0,
-    chainSuit: null, chainCount: 0,
-  };
-  side.hand = openingHand(deck, STARTING_HAND, rng);
-  sortHand(side.hand);
-  if (side.relics.includes('candle-heart')) {
-    side.maxLife += 6;
-    side.life += 6;
-  }
-  if (side.relics.includes('glass-anchor')) side.shield += 6;
-  return side;
-}
-
-/**
- * Create a fresh duel. Options:
- *   seed        — rng seed (whole duel reproducible)
- *   courtIndex  — which rival (0..4)
- *   playerDeck  — card id list (defaults to the starter deck)
- *   playerRelics, playerLife — campaign carry-overs
- *   rivalDeck, rivalLife, rivalName — overrides for quick duels/self-test
- */
-export function createDuel(options = {}) {
-  const courtIndex = options.courtIndex ?? 0;
-  const rivalDef = RIVALS[clamp(courtIndex, 0, RIVALS.length - 1)];
-  const rng = createRng(options.seed ?? 1);
-  const duel = {
-    rng,
-    courtIndex,
-    rivalDef,
-    turn: 0,
-    active: 'player',
-    phase: 'play',
-    winner: null,
-    log: [],
-    events: [],
-    stats: {
-      cardsPlayed: 0, attacks: 0, damageDealt: 0, damageTaken: 0,
-      unitsSlain: 0, bestChain: 0, turnsTaken: 0,
-    },
-  };
-  duel.player = createSide({
-    name: options.playerName ?? 'You, the Challenger',
-    title: 'Challenger of the Four Suits',
-    portrait: 'challenger', suit: 'star',
-    life: options.playerLife ?? 30,
-    deckIds: options.playerDeck ?? Object.entries(STARTER_DECK)
-      .flatMap(([id, n]) => Array(n).fill(id)),
-    relics: options.playerRelics ?? [],
-    rng,
-  });
-  duel.rival = createSide({
-    name: options.rivalName ?? rivalDef.name,
-    title: rivalDef.title,
-    portrait: rivalDef.portrait, suit: rivalDef.suit,
-    life: options.rivalLife ?? rivalDef.life,
-    deckIds: options.rivalDeck ?? Object.entries(rivalDef.deck)
-      .flatMap(([id, n]) => Array(n).fill(id)),
-    relics: options.rivalRelics ?? [],
-    rng,
-  });
-  logLine(duel, `${rivalDef.court}. ${rivalDef.name}: \u201C${rivalDef.taunt}\u201D`, 'taunt');
-  startTurn(duel, 'player', true);
-  return duel;
-}
-
-/** Draw `count` cards; empty deck means escalating fatigue damage. */
-export function drawCards(duel, sideKey, count) {
-  const side = duel[sideKey];
-  let drawn = 0;
-  for (let i = 0; i < count; i += 1) {
-    if (side.deck.length === 0) {
-      // Reshuffle the discard once, then fatigue: duels always terminate.
-      if (side.discard.length > 0 && side.fatigue === 0) {
-        side.deck = duel.rng.shuffled(side.discard.splice(0));
-        logLine(duel, `${side.name} reshuffles the discard pile.`, 'info');
-      } else {
-        side.fatigue += 1;
-        logLine(duel, `${side.name} has no cards left — fatigue ${side.fatigue}!`, 'burn');
-        damageHero(duel, sideKey, side.fatigue, foeOf(sideKey));
-        continue;
-      }
-    }
-    if (side.hand.length >= HAND_LIMIT) {
-      const burned = side.deck.pop();
-      side.discard.push(burned);
-      logLine(duel, `${side.name}\u2019s hand is full; ${CARD_BY_ID[burned.id].name} is discarded.`, 'info');
-      continue;
-    }
-    side.hand.push(side.deck.pop());
-    drawn += 1;
-  }
-  sortHand(side.hand);
-  return drawn;
-}
-
-/**
- * Begin a side's turn: energy grows by 1 (cap 6) and refills, units
- * ready, Burn ticks, relic upkeep fires, draw 1 (+1 with Tide Chalice).
- */
-export function startTurn(duel, sideKey, firstTurn = false) {
-  const side = duel[sideKey];
-  duel.active = sideKey;
-  if (sideKey === 'player') {
-    duel.turn += 1;
-    duel.stats.turnsTaken = duel.turn;
-  }
-  side.maxEnergy = Math.min(MAX_ENERGY, side.maxEnergy + 1);
-  side.energy = side.maxEnergy;
-  side.chainSuit = null;
-  side.chainCount = 0;
-  for (const unit of side.board) if (unit) unit.exhausted = false;
-  applyBurn(duel, sideKey);
-  if (side.relics.includes('thorn-throne')) healHero(duel, sideKey, 2);
-  if (!firstTurn) {
-    drawCards(duel, sideKey, side.relics.includes('tide-chalice') ? 2 : 1);
-  }
-  emit(duel, 'banner', {
-    text: sideKey === 'player' ? `YOUR TURN ${duel.turn}` : `${side.name.toUpperCase()}\u2019S TURN`,
-  });
-  logLine(duel, `— ${side.name}\u2019s turn (energy ${side.energy}) —`, 'turn');
-  checkWinner(duel);
-}
-
-/** End the active side's turn and hand over. */
-export function endTurn(duel) {
-  if (duel.winner) return;
-  const next = foeOf(duel.active);
-  startTurn(duel, next);
-}
-
-/**
- * Why a card cannot be played right now, or null when it can.
- * Units need a free lane; lane-target spells need a foe in that lane
- * (or fall back to the hero when the lane is empty — see playCard).
- */
-export function playBlocker(duel, sideKey, handIndex, lane) {
-  const side = duel[sideKey];
-  const inst = side.hand[handIndex];
-  if (!inst) return 'no such card';
-  if (duel.winner) return 'the duel is over';
-  if (duel.active !== sideKey) return 'not your turn';
-  const card = CARD_BY_ID[inst.id];
-  if (card.cost > side.energy) return `needs ${card.cost} energy`;
-  if (card.type === 'unit') {
-    if (lane === undefined || lane < 0 || lane >= LANES) return 'choose a lane';
-    if (side.board[lane]) return 'that lane is occupied';
-  }
-  if (card.type === 'spell' && card.effect.kind === 'damageLane') {
-    // Lane spells are removal: they need a foe standing in the lane.
-    // (Face damage comes from units, Pierce and Meteor Edict — this
-    // keeps cheap burn from looping hero damage after a reshuffle.)
-    if (lane === undefined || lane < 0 || lane >= LANES || !duel[foeOf(sideKey)].board[lane]) {
-      return 'choose a lane with a foe in it';
-    }
-  }
-  return null;
-}
-
-/** First free lane for a side, or -1. */
-export function firstFreeLane(side) {
-  return side.board.findIndex((u) => !u);
-}
-
-/**
- * Play a card from hand. `lane` is required for units and used as the
- * target lane for lane spells (empty lane = hit the hero instead, at
- * reduced effect for Kindle/Undertow: full amount, it is their charm).
- * Handles Rally chains: consecutive same-suit plays this turn stack.
- * Returns true when the card was played.
- */
-export function playCard(duel, sideKey, handIndex, lane = -1) {
-  const side = duel[sideKey];
-  const foeKey = foeOf(sideKey);
-  const inst = side.hand[handIndex];
-  if (!inst) return false;
-  const card = CARD_BY_ID[inst.id];
-  if (card.type === 'unit' && (lane < 0 || side.board[lane])) {
-    lane = firstFreeLane(side);
-  }
-  if (playBlocker(duel, sideKey, handIndex, lane)) return false;
-
-  side.hand.splice(handIndex, 1);
-  side.energy -= card.cost;
-  if (sideKey === 'player') duel.stats.cardsPlayed += 1;
-
-  // Rally chain bookkeeping: same suit as the previous play extends it.
-  if (side.chainSuit === card.suit) side.chainCount += 1;
-  else {
-    side.chainSuit = card.suit;
-    side.chainCount = 1;
-  }
-  const chain = side.chainCount;
-  if (sideKey === 'player') {
-    duel.stats.bestChain = Math.max(duel.stats.bestChain, chain);
-  }
-  const rallyBonus = card.keywords.includes('rally')
-    ? (chain - 1) * (side.relics.includes('star-lens') ? 2 : 1)
-    : 0;
-  emit(duel, 'play', { side: sideKey, lane, cardId: card.id, chain });
-  logLine(
-    duel,
-    `${side.name} plays ${card.name}${chain > 1 ? ` (chain ×${chain})` : ''}.`,
-    sideKey === 'player' ? 'play' : 'rival',
-  );
-
-  if (card.type === 'unit') {
-    const unit = {
-      uid: inst.uid, id: card.id,
-      atk: card.atk + rallyBonus + (side.relics.includes('ember-crown') ? 1 : 0),
-      hp: card.hp + rallyBonus,
-      maxHp: card.hp + rallyBonus,
-      shield: card.keywords.includes('shield')
-        ? (card.id === 'abyss-whale' || card.id === 'eclipse-queen' ? 3 : 2)
-        : 0,
-      burn: 0,
-      // No summoning sickness: a unit may attack the turn it arrives.
-      // Playtesting showed sickness handed the defender every trade —
-      // units died before ever swinging and duels stalled past 25 turns.
-      exhausted: false,
-      arrivedTurn: duel.turn,
-    };
-    side.board[lane] = unit;
-    if (rallyBonus > 0) {
-      logLine(duel, `Rally! ${card.name} arrives +${rallyBonus}/+${rallyBonus}.`, 'play');
-    }
-    if (card.keywords.includes('draw')) {
-      const n = card.id === 'pearl-oracle' ? 2 : 1;
-      drawCards(duel, sideKey, n);
-      logLine(duel, `${card.name} draws ${n}.`, 'info');
-    }
-    if (card.keywords.includes('mend')) {
-      if (card.mendUnits) {
-        for (let l = 0; l < LANES; l += 1) healUnit(duel, sideKey, l, card.mendUnits);
-        logLine(duel, `${card.name} mends your units for ${card.mendUnits}.`, 'heal');
-      } else {
-        const amount = card.id === 'worldroot' ? 4 : 2;
-        healHero(duel, sideKey, amount);
-        logLine(duel, `${card.name} mends ${side.name} for ${amount}.`, 'heal');
-      }
-    }
-    if (card.arrivalDamage) {
-      const targetLane = lane >= 0 && duel[foeKey].board[lane] ? lane : -1;
-      if (targetLane >= 0) damageUnit(duel, foeKey, targetLane, card.arrivalDamage, sideKey);
-      else damageHero(duel, foeKey, card.arrivalDamage, sideKey);
-      logLine(duel, `${card.name} looses a star for ${card.arrivalDamage}.`, 'hit');
-    }
-  } else if (card.type === 'relic') {
-    if (!side.relics.includes(card.effect.relicId)) side.relics.push(card.effect.relicId);
-    logLine(duel, `${card.name} takes its place at court.`, 'play');
-    side.discard.push(inst);
-  } else {
-    resolveSpell(duel, sideKey, card, lane);
-    side.discard.push(inst);
-  }
-  sweepDead(duel);
-  checkWinner(duel);
-  return true;
-}
-
-/** Resolve a spell card's effect. Lane spells hit the foe unit in the
- *  chosen lane, or the foe hero when that lane stands empty. */
-function resolveSpell(duel, sideKey, card, lane) {
-  const foeKey = foeOf(sideKey);
-  const fx = card.effect;
-  switch (fx.kind) {
-    case 'damageLane': {
-      const target = lane >= 0 && lane < LANES && duel[foeKey].board[lane] ? lane : -1;
-      if (target >= 0) {
-        logLine(duel, `${card.name} hits ${CARD_BY_ID[duel[foeKey].board[target].id].name} for ${fx.amount}.`, 'hit');
-        damageUnit(duel, foeKey, target, fx.amount, sideKey);
-      } else {
-        logLine(duel, `${card.name} hits ${duel[foeKey].name} for ${fx.amount}.`, 'hit');
-        damageHero(duel, foeKey, fx.amount, sideKey);
-      }
-      break;
-    }
-    case 'damageAllUnits':
-      for (let l = 0; l < LANES; l += 1) {
-        if (duel[foeKey].board[l]) {
-          damageUnit(duel, foeKey, l, fx.amount, sideKey);
-          if (fx.burn && duel[foeKey].board[l].hp > 0) {
-            duel[foeKey].board[l].burn = Math.max(duel[foeKey].board[l].burn, fx.burn);
-          }
-        }
-      }
-      logLine(duel, `${card.name} scorches every rival unit for ${fx.amount}.`, 'hit');
-      break;
-    case 'damageAllBoth':
-      for (const key of ['player', 'rival']) {
-        for (let l = 0; l < LANES; l += 1) {
-          if (duel[key].board[l]) damageUnit(duel, key, l, fx.amount, sideKey);
-        }
-      }
-      logLine(duel, `${card.name} shakes the whole table for ${fx.amount}.`, 'hit');
-      if (fx.draw) drawCards(duel, sideKey, fx.draw);
-      break;
-    case 'damageHero':
-      logLine(duel, `${card.name} strikes ${duel[foeKey].name} for ${fx.amount}.`, 'hit');
-      damageHero(duel, foeKey, fx.amount, sideKey);
-      break;
-    case 'healHero':
-      healHero(duel, sideKey, fx.amount);
-      logLine(duel, `${card.name} restores ${fx.amount} life.`, 'heal');
-      break;
-    case 'shieldHero':
-      shieldHero(duel, sideKey, fx.amount);
-      if (fx.draw) drawCards(duel, sideKey, fx.draw);
-      logLine(duel, `${card.name} raises a shield of ${fx.amount}.`, 'info');
-      break;
-    case 'shieldUnits':
-      for (const unit of duel[sideKey].board) {
-        if (unit) unit.shield = Math.min(8, unit.shield + fx.amount);
-      }
-      logLine(duel, `${card.name} shields every friendly unit.`, 'info');
-      break;
-    case 'buffUnits':
-      for (const unit of duel[sideKey].board) {
-        if (unit) {
-          unit.atk += fx.atk;
-          unit.hp += fx.hp;
-          unit.maxHp += fx.hp;
-        }
-      }
-      logLine(duel, `${card.name}: friendly units +${fx.atk}/+${fx.hp}.`, 'play');
-      break;
-    case 'draw':
-      drawCards(duel, sideKey, fx.amount);
-      logLine(duel, `${card.name}: draw ${fx.amount}.`, 'info');
-      break;
-    default:
-      break;
-  }
-}
-
-/** Drain pending visual events (renderer consumes, simulation ignores). */
-export function drainEvents(duel) {
-  const events = duel.events;
-  duel.events = [];
-  return events;
-}
-
-/** Compact snapshot for the self-test and debugging. */
-export function duelSummary(duel) {
-  const side = (s) => ({
-    life: s.life, shield: s.shield, hand: s.hand.length,
-    deck: s.deck.length, board: s.board.filter(Boolean).length,
-  });
+function makeHero(deckIds, life) {
   return {
-    turn: duel.turn, active: duel.active, winner: duel.winner,
-    player: side(duel.player), rival: side(duel.rival),
-    stats: { ...duel.stats },
+    life, maxLife: life, shield: 0,
+    energy: 0, maxEnergy: 0,
+    deck: deckIds.slice(), hand: [], discard: [],
+    board: [null, null, null],
+    fatigue: 0, reshuffled: false, turnsTaken: 0,
   };
+}
+
+export function createDuel({ seed = 1, courtIndex = 0, playerDeck, rivalDeck, relics = [], quick = false }) {
+  const court = COURTS[Math.max(0, Math.min(COURTS.length - 1, courtIndex))];
+  const rng = makeRng(`ember-court:${seed}:${courtIndex}:${quick ? 'quick' : 'campaign'}`);
+  const playerLife = 30 + (relics.includes('candle-heart') ? 6 : 0);
+  const state = {
+    seed, courtIndex, court, quick, rng,
+    turn: 1, active: 'you', winner: null,
+    you: makeHero(shuffle(rng, playerDeck), playerLife),
+    rival: makeHero(shuffle(rng, rivalDeck || court.deck), court.life),
+    relics: relics.slice(),
+    chain: { suit: null, count: 0 },
+    log: [], events: [],
+    stats: { cardsPlayed: 0, bestChain: 0, damageDealt: 0 },
+  };
+  if (relics.includes('tide-pearl')) state.you.shield += 4;
+  // Opening hands: the challenger draws 5, the rival 5 face-up. Cheap
+  // openers are guaranteed so turn one always has a real decision.
+  drawOpeningHand(state, 'you', 5);
+  drawOpeningHand(state, 'rival', 5);
+  logLine(state, `${court.name} — ${court.place}.`, 'big');
+  logLine(state, `${court.edict.name}: ${court.edict.text}`, 'edict');
+  logLine(state, `“${court.taunt}”`, 'taunt');
+  startTurn(state, 'you');
+  return state;
+}
+
+function drawOpeningHand(state, side, count) {
+  const hero = state[side];
+  // Pull up to two cheap cards (cost ≤ 2) to the front of the deck.
+  const cheap = hero.deck.filter((id) => CARD_BY_ID[id].cost <= 2).slice(0, 2);
+  hero.deck = [...cheap, ...hero.deck.filter((id) => !cheap.includes(id))];
+  for (let i = 0; i < count; i++) drawCard(state, side, true);
+}
+
+export function drawCard(state, side, opening = false) {
+  const hero = state[side];
+  if (hero.hand.length >= HAND_LIMIT) {
+    logLine(state, `${side === 'you' ? 'Your' : 'Rival'} hand is full — draw skipped.`, 'info');
+    return null;
+  }
+  if (hero.deck.length === 0) {
+    if (!hero.reshuffled && hero.discard.length > 0) {
+      hero.deck = shuffle(state.rng, hero.discard);
+      hero.discard = [];
+      hero.reshuffled = true;
+      logLine(state, 'The discard pile is reshuffled into the deck.', 'info');
+    } else {
+      hero.fatigue += 1;
+      logLine(state, `Fatigue! ${side === 'you' ? 'You take' : 'Rival takes'} ${hero.fatigue}.`, 'bad');
+      damageHero(state, side, hero.fatigue, 'fatigue');
+      return null;
+    }
+  }
+  const id = hero.deck.pop();
+  hero.hand.push(id);
+  if (!opening) state.events.push({ type: 'draw', side, cardId: id });
+  return id;
+}
+
+export function startTurn(state, side) {
+  const hero = state[side];
+  state.active = side;
+  hero.turnsTaken += 1;
+  hero.maxEnergy = Math.min(MAX_ENERGY, hero.maxEnergy + 1);
+  hero.energy = hero.maxEnergy;
+  for (const unit of hero.board) if (unit) unit.ready = true;
+  state.chain = { suit: null, count: 0 };
+  if (edictIs(state, 'throne-tax') && hero.turnsTaken > 1) {
+    logLine(state, 'Throne Edict: the court demands 1 life.', 'edict');
+    damageHero(state, side, 1, 'edict');
+    if (state.winner) return;
+  }
+  const draws = hero.turnsTaken === 1 ? 0 : 1;
+  for (let i = 0; i < draws; i++) drawCard(state, side);
+  if (side === 'you' && hero.turnsTaken === 1 && state.relics.includes('gilded-key')) {
+    drawCard(state, side);
+    logLine(state, 'Gilded Key: you draw an extra card.', 'good');
+  }
+}
+
+export function canPlay(state, side, handIndex, lane) {
+  if (state.winner || state.active !== side) return { ok: false, why: 'Not your turn.' };
+  const hero = state[side];
+  const cardId = hero.hand[handIndex];
+  if (!cardId) return { ok: false, why: 'No such card.' };
+  const card = CARD_BY_ID[cardId];
+  if (card.cost > hero.energy) return { ok: false, why: `Needs ${card.cost} energy.` };
+  if (card.kind === 'unit') {
+    if (lane == null || lane < 0 || lane > 2) return { ok: false, why: 'Choose a lane.' };
+    if (hero.board[lane]) return { ok: false, why: `${LANE_NAMES[lane]} is occupied.` };
+  } else if (card.target === 'lane') {
+    if (lane == null || lane < 0 || lane > 2) return { ok: false, why: 'Choose a lane.' };
+    if (!state[otherSide(side)].board[lane]) return { ok: false, why: 'No foe stands in that lane.' };
+  }
+  return { ok: true, card };
+}
+
+export function playCard(state, side, handIndex, lane) {
+  const check = canPlay(state, side, handIndex, lane);
+  if (!check.ok) return check;
+  const card = check.card;
+  const hero = state[side];
+  const foe = otherSide(side);
+  hero.hand.splice(handIndex, 1);
+  hero.energy -= card.cost;
+  // Rally chain bookkeeping: same suit as the previous card this turn.
+  if (state.chain.suit === card.suit) state.chain.count += 1;
+  else state.chain = { suit: card.suit, count: 1 };
+  state.stats.bestChain = Math.max(state.stats.bestChain, state.chain.count);
+  if (side === 'you') state.stats.cardsPlayed += 1;
+  const who = side === 'you' ? 'You play' : `${state.court.name} plays`;
+  logLine(state, `${who} ${card.name}${state.chain.count > 1 ? ` (chain ×${state.chain.count})` : ''}.`,
+    side === 'you' ? 'good' : 'bad');
+  state.events.push({ type: 'play', side, cardId: card.id, lane });
+
+  if (card.kind === 'unit') {
+    const links = card.keywords.includes('Rally') ? rallyLinks(state, side, state.chain.count) : 0;
+    const unit = {
+      cardId: card.id, name: card.name, suit: card.suit, motif: card.motif,
+      atk: card.atk + links, hp: card.hp + links, maxHp: card.hp + links,
+      keywords: card.keywords.slice(), shield: card.shield || 0,
+      burn: 0, ready: true, rallyBonus: links,
+    };
+    hero.board[lane] = unit;
+    if (links > 0) logLine(state, `Rally! ${card.name} arrives +${links}/+${links}.`, 'good');
+  } else {
+    resolveSpell(state, side, card, lane);
+    hero.discard.push(card.id);
+  }
+  // On-play keyword effects shared by units and spells.
+  if (card.draw) for (let i = 0; i < card.draw; i++) drawCard(state, side);
+  if (card.mend) healHero(state, side, card.mend, card.name);
+  if (card.kind === 'unit' && card.shield) {
+    // Unit shield sits on the unit (already set); nothing for the hero.
+  }
+  if (state[foe].life <= 0 && !state.winner) state.winner = side;
+  return { ok: true, card };
+}
+
+function resolveSpell(state, side, card, lane) {
+  const foe = otherSide(side);
+  if (card.target === 'lane') {
+    damageUnit(state, foe, lane, card.damage || 0, card.name);
+    if (card.burn) applyBurn(state, foe, lane, card.burn, side);
+  } else if (card.target === 'all') {
+    for (let l = 0; l < 3; l++) {
+      if (state[foe].board[l]) {
+        damageUnit(state, foe, l, card.damage || 0, card.name);
+        if (card.burn) applyBurn(state, foe, l, card.burn, side);
+      }
+    }
+  } else if (card.target === 'hero') {
+    damageHero(state, foe, card.damage || 0, card.name);
+    if (side === 'you') state.stats.damageDealt += card.damage || 0;
+  }
+  if (card.heal) healHero(state, side, card.heal, card.name);
+  if (card.shield) gainShield(state, side, card.shield, card.name);
+}
+
+export function attack(state, side, lane) {
+  if (state.winner || state.active !== side) return { ok: false, why: 'Not your turn.' };
+  const unit = state[side].board[lane];
+  if (!unit) return { ok: false, why: 'No unit in that lane.' };
+  if (!unit.ready) return { ok: false, why: `${unit.name} already attacked.` };
+  const foe = otherSide(side);
+  unit.ready = false;
+  const defender = state[foe].board[lane];
+  state.events.push({ type: 'attack', side, lane, target: defender ? 'unit' : 'hero' });
+  if (defender) {
+    logLine(state, `${unit.name} (${unit.atk}) clashes with ${defender.name} (${defender.atk}) in the ${LANE_NAMES[lane]}.`,
+      side === 'you' ? 'good' : 'bad');
+    const overflow = damageUnit(state, foe, lane, unit.atk, unit.name);
+    if (unit.keywords.includes('Pierce') && overflow > 0) {
+      logLine(state, `Pierce! ${overflow} spills onto the ${foe === 'rival' ? 'rival' : 'your'} hero.`, 'big');
+      damageHero(state, foe, overflow, 'pierce');
+      if (side === 'you') state.stats.damageDealt += overflow;
+    }
+    if (unit.burn || unit.keywords.includes('Burn')) {
+      const burnCard = CARD_BY_ID[unit.cardId];
+      if (burnCard.burn) applyBurn(state, foe, lane, burnCard.burn, side);
+    }
+    // The defender strikes back if it survived.
+    const stillThere = state[foe].board[lane];
+    if (stillThere) damageUnit(state, side, lane, stillThere.atk, stillThere.name);
+  } else {
+    logLine(state, `${unit.name} strikes the ${foe === 'rival' ? 'rival' : 'your'} hero for ${unit.atk}!`,
+      side === 'you' ? 'good' : 'bad');
+    damageHero(state, foe, unit.atk, unit.name);
+    if (side === 'you') state.stats.damageDealt += unit.atk;
+  }
+  return { ok: true };
+}
+
+export function endTurn(state, side) {
+  if (state.winner) return;
+  tickBurn(state, side);
+  if (state.winner) return;
+  const next = otherSide(side);
+  if (next === 'you') state.turn += 1;
+  startTurn(state, next);
+}
+
+export function readyAttackers(state, side) {
+  return state[side].board
+    .map((unit, lane) => (unit && unit.ready ? lane : -1))
+    .filter((lane) => lane >= 0);
 }
