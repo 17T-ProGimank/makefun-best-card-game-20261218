@@ -1,70 +1,81 @@
-# Ember Court — methodology
+# Ember Court II — methodology
 
-## Design
+## What changed from round 1, and why
 
-A lane-battler deckbuilder, chosen because it makes a complete card game legible in a
-single screenshot: both hands, both boards, three labelled lanes, life totals, energy,
-and a log — no hidden zones. The rival's hand is face-up on purpose: the duel becomes
-a readable tactical puzzle instead of a memory test, and the screenshots prove the game
-is really being played.
+Round 1 ("Ember Court — Duels of the Four Suits") ranked #1049 of 9,960 in the
+first blind round. The neighbours above it won on clarity: feature-list titles,
+cleaner tables, and screenshot sets that lead with gameplay. Round 2 is a
+measured iteration on the same game — same theme, same 3-lane mechanics, same
+four suits and keywords — with three substantive additions and a legibility pass:
 
-Four suits give the 37-card pool four mechanical identities (Ember: Burn/Pierce,
-Tide: Draw/Shield, Thorn: Guard/Mend, Star: Rally). **Rally** is the signature system:
-same-suit cards played consecutively in a turn chain, and Rally units arrive +1/+1 per
-link. It rewards sequencing over raw curve and gives the HUD a combo meter worth
-watching. The campaign (5 rival courts, draft 1-of-3 after each, occasional relic)
-provides the deckbuilder arc in ~10-minute runs; Quick Duel is the same duel without
-the ladder.
-
-Everything is procedural: card art is per-motif canvas silhouettes over suit-coloured
-skies, portraits are coded busts with distinct headgear, sound is WebAudio oscillators
-and filtered noise. No assets, no network, deterministic from a seed.
+1. **Forecast panel.** Round 1's face-up rival hand was a promise the HUD never
+   cashed in. `forecastIntent()` in `ai-rival.js` now reads the rival's visible
+   hand, both boards and its next-turn energy, greedily simulates its spend with
+   the *same scoring function the AI itself uses*, and reports likely plays with
+   target lanes, profitable attacks, open-lane hero damage, board attack, and a
+   lethal warning. Because forecast and AI share `scorePlay()`, the panel is an
+   honest read (skill noise aside), which makes every player turn a planning
+   decision instead of a guess.
+2. **Court Edicts.** Each court now carries a named rule modifier applying to
+   both sides, shown on the title screen and as a banner on the table: Ember
+   (Burn +1), Tide (Shield +1), Thorn (Mend/healing +1), Star (Rally +1 link),
+   Throne (1 damage to each hero at the start of their turn). All modifiers flow
+   through `combat.js`, so edicts and relics compose in exactly one place.
+3. **51 cards** (34 units, 17 spells), up from 37 — a full 8 units + 4 spells per
+   suit plus three court neutrals — and 6 draft relics.
+4. **Legibility.** Bigger board/hand cards with keyword summary lines on compact
+   faces, a large face-up rival hand, huge hero life totals, bold lane strips
+   with attack totals, and fewer, larger side panels (heroes + forecast + record
+   on the left; court/edict/chain + inspect + end turn on the right). Suits read
+   by colour and shape glyph (◆ ≈ ♣ ★) so they survive a thumbnail.
+5. **Screenshot order.** The cover is now the mid-duel table (both hands, both
+   boards, forecast, edict, life totals, a selected card and a glowing lane),
+   followed by title, victory with the draft spoils, and the defeat screen —
+   round 1 wasted the cover slot on the title and never showed a loss.
 
 ## Balance simulation
 
 `tools/selftest.mjs` runs the real simulation modules headlessly: AI-vs-AI ladder
-matches (a skill-0.75 autopilot standing in for a competent player, drafting one pick
-per cleared court as in a real run), a mirror match, and random-legal fuzz. Final run,
-300 games per matchup (2,100 duels total):
+matches (a skill-0.80 autopilot stands in for a competent player, drafting one
+spoil per cleared court as in a real run), a mirror match, random-legal fuzz,
+forecast sanity checks and a determinism check. Final run, 300 games per
+matchup (2,100 duels total), every duel terminated, no crashes:
 
 | Matchup | Player win | Avg turns | Avg best chain |
 |---|---|---|---|
-| Court I — Baron Cinders (skill 0.55, ♥30) | 93.3% | 9.5 | 2.02 |
-| Court II — Lady Undertow (skill 0.50, ♥25) | 56.7% | 10.7 | 2.00 |
-| Court III — Warden Bramble (skill 0.70, ♥34) | 61.7% | 13.0 | 2.02 |
-| Court IV — Astrologer Vex (skill 0.90, ♥38) | 47.7% | 9.8 | 2.00 |
-| Court V — The Candle King (skill 0.95, ♥50) | 19.0% | 11.7 | 1.99 |
-| Mirror (Warden deck both sides, equal skill) | 47.3% | 12.7 | 2.22 |
-| Random-legal fuzz (all courts) | 59.7% | 9.4 | 1.91 |
-
-Every duel terminated (fatigue after one reshuffle guarantees an ending), no crashes
-in fuzz play, and the same seed reproduces a duel exactly.
+| Court I — Baron Cinders (skill 0.68, ♥38, Ember Edict) | 77.0% | 9.6 | 2.51 |
+| Court II — Lady Undertow (skill 0.72, ♥31, Tide Edict) | 70.0% | 10.0 | 2.04 |
+| Court III — Warden Bramble (skill 0.72, ♥32, Thorn Edict) | 51.3% | 16.3 | 2.87 |
+| Court IV — Astrologer Vex (skill 0.82, ♥34, Star Edict) | 43.7% | 9.7 | 2.36 |
+| Court V — The Candle King (skill 0.97, ♥56, Throne Edict) | 20.7% | 9.1 | 1.80 |
+| Mirror (equal decks and skill) | 49.3% | 17.6 | — |
+| Random-legal fuzz (all courts) | 47.3% | 10.4 | — |
 
 ### What the simulation changed
 
-1. **Summoning sickness removed.** With it, the defender won every trade — units died
-   before ever swinging, Court II sat at a 3% player win rate and duels stalled past
-   28 turns. Units now attack the turn they arrive; average duel length dropped to
-   9–13 turns and face damage actually happens.
-2. **Lane spells are removal-only.** Kindle/Undertow originally hit the hero through an
-   empty lane; after a reshuffle they looped cheap face damage and stalled games.
-   They now require a foe standing in the target lane (face damage comes from units,
-   Pierce, and Meteor Edict).
-3. **Rival life totals are the difficulty dial.** Deck themes stay flavourful; life
-   (30/25/34/38/50) and AI skill set the ladder. Court I is a gentle tutorial (93%),
-   Courts II–IV sit near a coin flip for the autopilot (a human who sequences Rally
-   chains and reads the face-up hand does better), and the Candle King at 19% is a
-   genuine final boss — retries keep your drafted deck, so the campaign is a climb,
-   not a wall.
-4. **First-player edge is small** (47.3% mirror win rate going first), so no
-   compensation rule was needed beyond the guaranteed cheap opening cards.
+1. **Court I was a formality (98% player wins)** with the round-1 deck and life
+   total. Giving Baron Cinders a real Ember deck (two Furnace Knights, Phoenix
+   Herald, Meteor Edict), ♥38 and skill 0.68 brought it to 77% — a gentle but
+   real opener that teaches Burn under the Ember Edict.
+2. **The Candle King was easier than Court IV** (69% vs 35%) before tuning:
+   the Throne Edict taxes both heroes and the player's drafted deck is strong by
+   then. ♥56 and skill 0.97 make him a genuine final boss at 21%; retries keep
+   the drafted deck, so the campaign is a climb, not a wall.
+3. **Thorn Edict at +2 healing stalled duels** (17+ turns, mirror-like grind).
+   At +1, Court III still runs long (16.3 turns — endurance is the Thorn
+   identity) but resolves, and sits near a coin flip for the autopilot. A human
+   who reads the forecast and sequences Rally chains does better than 51%.
+4. **First-player edge is negligible** (49.3% mirror win rate going first), so
+   no compensation rule is needed beyond guaranteed cheap opening cards.
+   Fatigue after one reshuffle guarantees termination; the fuzz suite confirms
+   no legal-action sequence crashes or stalls the simulation.
 
 ## Screenshot staging
 
-`?shot=title|table|draft|victory&seed=1` builds real duel states through the same
-`createDuel` machinery, arranges a legible mid-action frame (full boards, both hands,
-chain meter lit, damage number in flight, a card selected with lanes glowing), and
-freezes animation time. The four screenshots are headless-Chrome renders of those
-scenes at 1280×720, converted to JPEG (quality 80) to sit under the 256 KiB cap.
-Defeat and How-to-Play scenes exist the same way (`?shot=defeat`, `?shot=howto`) and
-were visually checked, even though only four shots ship.
+`?shot=table|title|victory|defeat&seed=1` builds real states through the same
+`createDuel` machinery, arranges a legible mid-action frame (full rival board,
+both hands face-up, forecast and edict panels live, chain meter lit, a card
+selected with its lane glowing, a damage number in flight) and freezes animation
+time. The four screenshots are headless-Chrome renders of those scenes at
+1280×720, converted to JPEG (quality 80) to sit under the 256 KiB cap:
+1-table.jpg is the cover. A How-to-Play scene exists the same way (`?shot=howto`).
