@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ember Court II — 3-Lane Deckbuilder: 4 Suits, Rally Chains, Face-Up Rival, Court Edicts</title>
-<meta name="description" content="A 3-lane deckbuilder card game: read the rival's face-up hand, forecast their next turn, draft spoils and relics, and clear five courts each ruled by its own edict.">
+<title>Ember Court III — 64-Card 3-Lane Deckbuilder: 5 Courts, 12 Relics, Endless Mode</title>
+<meta name="description" content="A 3-lane deckbuilder card game with 64 cards, five rival courts with edicts, 12 relics and three modes — Campaign, Quick Duel and the scaling Endless Court. Read the rival's face-up hand and forecast their next turn.">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0612; }
   #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
+  /* Visually hidden live region: screen readers announce game events. */
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Ember Court II, a card duel game. Click a card then a lane to play it, click a ready unit to attack, Space ends your turn. The forecast panel predicts the rival's next turn. Press H for how to play."></canvas>
+<canvas id="game" aria-label="Ember Court III, a card duel game. Click a card then a lane to play it, click a ready unit to attack, Space ends your turn. The forecast panel predicts the rival's next turn. Press H for how to play, N for Endless Court."></canvas>
 <p id="status" role="status" aria-live="polite"></p>
 <script type="module" src="./src/main.js"></script>
 </body>
