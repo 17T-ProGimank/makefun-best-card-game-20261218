@@ -1,4 +1,4 @@
-// serve.ts — tiny static server for playing Ember Court II locally.
+// serve.ts — tiny static server for playing Ember Court III locally.
 //   node serve.ts [port]     (default 8142)
 // Serves game/ at the root so index.html and its ES modules load
 // exactly as they do under the grader's static server. Stdlib only.
@@ -48,6 +48,6 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, () => {
-  console.log(`Ember Court II at http://localhost:${port}  (Ctrl+C to stop)`);
+  console.log(`Ember Court III at http://localhost:${port}  (Ctrl+C to stop)`);
   console.log(`Screenshot scenes: http://localhost:${port}/?shot=table&seed=1`);
 });

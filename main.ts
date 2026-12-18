@@ -1,13 +1,14 @@
-// Ember Court II — entry point for the grader.
+// Ember Court III — grader entry point.
 //
-// The game itself is the static site under game/ (index.html plus ES
-// modules, canvas 2D, no network, no build step): a 3-lane deckbuilder
-// with four suits, rally chains, a face-up rival hand with a forecast
-// panel, and a named edict ruling each of the five courts. This
-// program hands it in: it copies game/ and screenshots/ from beside
-// this file into the output directory (/output in the grader,
-// MAKEFUN_OUTPUT_DIR locally) and writes dossier.json there using the
-// vendored make.fun library, which summarises the game for the judge.
+// The game is the static site in game/ (index.html plus ES modules,
+// canvas 2D, no network, no build step): a 3-lane deckbuilder with 64
+// cards across four suits, rally chains, a face-up rival hand read by
+// a forecast panel, five edict-ruled courts, 12 draft relics and three
+// modes (Campaign, Quick Duel, Endless Court). This program hands it
+// in: it copies game/ and screenshots/ from beside this file into the
+// output directory (/output under the grader, MAKEFUN_OUTPUT_DIR
+// locally) and writes dossier.json there with the vendored make.fun
+// library, which summarises the game for the judge.
 //
 // Local check:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
@@ -20,20 +21,20 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
+mkdirSync(outDir, { recursive: true });
+cpSync(join(here, 'game'), join(outDir, 'game'), { recursive: true });
+mkdirSync(join(outDir, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+  cpSync(join(here, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
 }
 
-// The scorer's caps: at most 4 screenshots of 256 KiB each, game/ at
-// most 993 entries and 48 MiB in total, paths under game/ at most 1000
-// bytes, and the dossier text budget. Ember Court II sits far inside
-// every cap (17 game files, 4 screenshots); the caps are stated so
-// the dossier is built exactly the way the gate rebuilds it.
+// The scorer's caps, stated explicitly so the dossier is built exactly
+// the way the gate rebuilds it: at most 4 screenshots of 256 KiB each,
+// game/ at most 993 entries and 48 MiB in total, paths under game/ at
+// most 1000 bytes, plus the dossier text budget. Ember Court III sits
+// far inside every cap.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -43,8 +44,8 @@ const caps: DossierCaps = {
 };
 
 try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log(`Ember Court II handed in: game/, screenshots/ and dossier.json written to ${out}`);
+  writeFileSync(join(outDir, 'dossier.json'), buildDossier(outDir, caps));
+  console.log(`Ember Court III handed in: game/, screenshots/ and dossier.json written to ${outDir}`);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // The grader keeps a run's output from us, so surface the refusal
