@@ -1,18 +1,19 @@
-// deck-builder.js — starter deck, draft offers and deck statistics.
+// deck-builder.js — starter deck, draft offers, deck statistics.
 //
-// The challenger starts with a balanced four-suit deck that teaches
-// every keyword in the first duel, then drafts one spoil (card or
-// relic) after each court cleared, deckbuilder style.
+// The challenger opens with a balanced four-suit deck that teaches
+// every keyword inside the first duel, then drafts one spoil — a
+// card or a relic — after each court cleared, deckbuilder style.
+// Round III widens the starter to 20 cards with the new Star units.
 
 import { CARDS, CARD_BY_ID, RELICS } from './card-data.js';
 import { shuffle, pick } from './rng.js';
 
 export const STARTER_DECK = [
   'coal-hound', 'spark-moth', 'briar-squire', 'tide-sprite',
-  'cinder-archer', 'rose-fox', 'star-page', 'breaker-crab',
+  'cinder-archer', 'rose-fox', 'star-page', 'kelp-knight',
   'kindle', 'second-spring', 'wish', 'reef-warden',
   'comet-rider', 'moss-stag', 'furnace-knight', 'glass-tide',
-  'nova-herald', 'hedge-knight',
+  'nova-herald', 'hedge-knight', 'orbit-fox', 'court-jester',
 ];
 
 export function deckSummary(deckIds) {
@@ -33,13 +34,13 @@ export function deckSummary(deckIds) {
   };
 }
 
-// Three draft spoils after a court falls: usually cards weighted by
-// rarity, sometimes a relic the player does not own yet. Deterministic
-// from the supplied rng so a campaign seed replays exactly.
+// Three draft spoils after a court falls: rarity-weighted cards, and
+// often a relic the player does not own yet. Deterministic from the
+// supplied rng, so a campaign seed replays exactly.
 export function draftOffers(rng, ownedRelicIds, courtIndex) {
   const offers = [];
   const unownedRelics = RELICS.filter((r) => !ownedRelicIds.includes(r.id));
-  const wantRelic = unownedRelics.length > 0 && (courtIndex >= 1) && rngFloat(rng) < 0.45;
+  const wantRelic = unownedRelics.length > 0 && courtIndex >= 1 && rngFloat(rng) < 0.45;
   const pool = CARDS.filter((c) => c.rarity !== 'Legend' || courtIndex >= 2);
   const weighted = [];
   for (const card of pool) {
@@ -58,7 +59,7 @@ export function draftOffers(rng, ownedRelicIds, courtIndex) {
 }
 
 function rngFloat(rng) {
-  // Local alias keeps the import list honest about what we use.
+  // A coarse 0..1 draw built from pick(), keeping imports minimal.
   return pick(rng, [0.1, 0.3, 0.5, 0.7, 0.9]);
 }
 

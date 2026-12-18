@@ -1,11 +1,12 @@
-// ai-rival.js — rival decision-making and the FORECAST panel brain.
+// ai-rival.js — rival decisions and the FORECAST panel brain.
 //
-// The rival's hand is face-up, and round 2 makes that promise explicit:
-// forecastIntent() reads the rival's visible hand, board and next-turn
-// energy and predicts, in plain words, what it will likely play and
-// where its attacks will land. The forecast uses the same scoring the
-// AI itself uses, so it is an honest read — skill noise aside, what the
-// panel says is what the rival tries to do.
+// The rival's hand is face-up, and the forecast makes that promise
+// explicit: forecastIntent() reads the visible hand, both boards and
+// next turn's energy, then predicts in short plain lines what the
+// rival will likely play and where its attacks land. It scores with
+// the same function the AI itself uses, so the read is honest —
+// skill noise aside, the panel says what the rival tries to do.
+// Round III shortens the wording so the HUD can set it larger.
 
 import { CARD_BY_ID, LANE_NAMES } from './card-data.js';
 import { canPlay, playCard, attack, endTurn, MAX_ENERGY } from './duel-state.js';
@@ -22,7 +23,7 @@ export function scorePlay(state, side, card, lane) {
     if (card.keywords.includes('Pierce')) score += 1.5;
     if (card.keywords.includes('Rally') && state.chain.suit === card.suit) score += 3;
     const across = state[foe].board[lane];
-    if (!across) score += card.atk * 0.8; // open lane = hero damage
+    if (!across) score += card.atk * 0.8; // open lane means hero damage
     else if (card.atk >= across.hp) score += 3; // favourable trade
     else if (across.atk >= card.hp) score -= 1.5; // dies for free
   } else {
@@ -68,8 +69,8 @@ function bestPlay(state, side, skill) {
   return best && best.score > 0.5 ? best : null;
 }
 
-// Play a full turn for `side` synchronously (self-test + forecast of
-// the real rival turn both use this; the UI animates the event log).
+// Play one full turn for `side` synchronously. The self-test and the
+// live rival turn both run through here; the UI animates the events.
 export function aiTakeTurn(state, side, skill) {
   let guard = 0;
   while (!state.winner && guard++ < 24) {
@@ -88,7 +89,8 @@ export function aiTakeTurn(state, side, skill) {
 // ---- FORECAST: readable rival intent for the player's turn ---------
 // Predicts the rival's next turn from public information only: its
 // face-up hand, both boards, and the energy it will have. Returns
-// short lines for the HUD plus a threat rating.
+// short lines for the HUD plus a threat rating. Line wording is kept
+// terse ("▸ Ash Lancer (3) → West") so the panel font can grow.
 export function forecastIntent(state) {
   const rival = state.rival;
   const nextEnergy = Math.min(MAX_ENERGY, rival.maxEnergy + 1);
@@ -119,37 +121,35 @@ export function forecastIntent(state) {
     chainSuit = best.card.suit;
     if (best.card.kind === 'unit' && best.lane != null) occupied[best.lane] = true;
     const where = best.lane != null ? ` → ${LANE_NAMES[best.lane].replace(' Lane', '')}` : '';
-    lines.push({ icon: '▸', text: `Likely plays ${best.card.name} (${best.card.cost})${where}` });
+    lines.push({ icon: '▸', text: `${best.card.name} (${best.card.cost})${where}` });
   }
   if (planned.length === 0) {
     lines.push({ icon: '▸', text: rival.hand.length
-      ? `Holds ${rival.hand.length} card${rival.hand.length > 1 ? 's' : ''} — nothing affordable at ${nextEnergy} energy`
-      : 'Empty hand — draws 1 next turn' });
+      ? `Holds ${rival.hand.length} — none playable at ${nextEnergy}⚡`
+      : 'Empty hand — draws 1' });
   }
-  // Attack forecast: current board plus planned units, lane by lane.
+  // Attack forecast from the units already standing, lane by lane.
   let heroDamage = 0;
   const laneNotes = [];
   for (let lane = 0; lane < 3; lane++) {
     const attacker = rival.board[lane];
-    const plannedUnit = planned.find((c) => c.kind === 'unit');
-    const atk = attacker ? attacker.atk : 0;
-    if (!atk) continue;
+    if (!attacker || !attacker.atk) continue;
     const defender = state.you.board[lane];
     if (!defender) {
-      heroDamage += atk;
-      laneNotes.push(`${LANE_NAMES[lane].replace(' Lane', '')} open: ${atk} to your hero`);
-    } else if (atk >= defender.hp + defender.shield) {
-      laneNotes.push(`${attacker.name} can destroy ${defender.name}`);
+      heroDamage += attacker.atk;
+      laneNotes.push(`${LANE_NAMES[lane].replace(' Lane', '')} open: ${attacker.atk} to hero`);
+    } else if (attacker.atk >= defender.hp + defender.shield) {
+      laneNotes.push(`${attacker.name} kills ${defender.name}`);
     }
   }
   if (laneNotes.length) lines.push({ icon: '⚔', text: laneNotes.join(' · ') });
   const boardTotal = boardAttack(state, 'rival');
   const lethal = heroDamage >= state.you.life + state.you.shield && heroDamage > 0;
   let threat = 'calm';
-  if (lethal) threat = 'LETHAL next turn — block or heal!';
+  if (lethal) threat = 'LETHAL — block or heal!';
   else if (heroDamage >= 8) threat = 'heavy pressure';
   else if (heroDamage >= 4 || boardTotal >= 9) threat = 'pressure building';
   else if (boardTotal > 0) threat = 'contained';
-  lines.push({ icon: '◎', text: `Board attack ${boardTotal} · ${nextEnergy} energy next · ${threat}` });
+  lines.push({ icon: '◎', text: `Atk ${boardTotal} · ${nextEnergy}⚡ next · ${threat}` });
   return { lines: lines.slice(0, 4), heroDamage, boardTotal, nextEnergy, threat, lethal };
 }

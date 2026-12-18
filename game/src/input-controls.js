@@ -1,9 +1,9 @@
-// input-controls.js — mouse and keyboard mapping for Ember Court II.
+// input-controls.js — pointer and keyboard mapping, Ember Court III.
 //
 // The renderer registers hit rectangles each frame (app.hits); this
-// module turns pointer/keyboard events into named actions and hands
-// them to main.js, which owns all state changes. Canvas coordinates
-// are the fixed 1280×720 logical space, letterboxed to the window.
+// module turns pointer/keyboard events into named actions for
+// main.js, which owns every state change. Coordinates live in the
+// fixed 1280×720 logical space, letterboxed into the window.
 
 export function canvasPoint(canvas, event) {
   const rect = canvas.getBoundingClientRect();
@@ -46,7 +46,9 @@ export function attachInput(canvas, app, dispatch) {
   });
 }
 
-// Translate a key press into a game action name (null = unbound).
+// Translate a key press into a game action (null when unbound).
+// 1–8 select a hand card, Q/W/E play into a lane, A attacks with all,
+// Space/Enter confirms or ends the turn, N opens the Endless Court.
 export function keyAction(key) {
   if (/^[1-8]$/.test(key)) return { action: 'select-index', index: Number(key) - 1 };
   switch (key.toLowerCase()) {
@@ -54,6 +56,7 @@ export function keyAction(key) {
     case 'w': return { action: 'play-lane', lane: 1 };
     case 'e': return { action: 'play-lane', lane: 2 };
     case 'a': return { action: 'attack-all' };
+    case 'n': return { action: 'endless' };
     case ' ': case 'enter': return { action: 'confirm-or-end' };
     case 'arrowleft': return { action: 'move-selection', delta: -1 };
     case 'arrowright': return { action: 'move-selection', delta: 1 };

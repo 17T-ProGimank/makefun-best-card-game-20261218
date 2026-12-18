@@ -1,8 +1,9 @@
 // audio-synth.js — WebAudio-synthesised sound, zero audio files.
 //
-// Card plays are soft paper swishes (filtered noise), attacks are low
-// thuds, damage ticks are short square blips pitched by amount, and
-// victory/defeat get little arpeggios. Mute persists in localStorage.
+// Card plays are soft paper swishes (filtered noise), attacks land
+// as low thuds, damage ticks blip higher with the amount, and the
+// duel's end gets a little arpeggio either way. The mute preference
+// persists in localStorage under the same key as round II.
 
 let ctx = null;
 let muted = false;
@@ -17,7 +18,10 @@ export function toggleMute() {
 }
 
 function ensureContext() {
-  if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return ctx; }
+  if (ctx) {
+    if (ctx.state === 'suspended') ctx.resume();
+    return ctx;
+  }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   ctx = new AC();
@@ -46,7 +50,7 @@ function noiseBurst(dur, filterFreq, gain = 0.05, delay = 0) {
   const ac = ensureContext();
   if (!ac) return;
   const t0 = ac.currentTime + delay;
-  const buffer = ac.createBuffer(1, Math.max(1, ac.sampleRate * dur), ac.sampleRate);
+  const buffer = ac.createBuffer(1, Math.max(1, Math.floor(ac.sampleRate * dur)), ac.sampleRate);
   const data = buffer.getChannelData(0);
   for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
   const src = ac.createBufferSource();

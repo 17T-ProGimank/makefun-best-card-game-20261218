@@ -1,8 +1,8 @@
-// particles.js — floating combat numbers, ember motes and screen shake.
+// particles.js — floating combat numbers, ember motes, screen shake.
 //
-// Pure presentation: the simulation emits events, main.js converts them
-// into floaters/bursts here. In screenshot mode time is frozen and a
-// few staged floaters are placed by hand.
+// Presentation only: the simulation emits events, main.js converts
+// them into floaters and bursts here. In screenshot mode time is
+// frozen and a few floaters are staged by hand.
 
 export function makeFx() {
   return { floaters: [], bursts: [], motes: [], shake: 0, banner: null };
@@ -17,8 +17,11 @@ export function addBurst(fx, x, y, colour = '#ffb347', count = 16) {
     const angle = (i / count) * Math.PI * 2 + Math.random() * 0.4;
     const speed = 40 + Math.random() * 130;
     fx.bursts.push({
-      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 30,
-      colour, age: 0, life: 0.55 + Math.random() * 0.4, r: 2 + Math.random() * 3,
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 30,
+      colour, age: 0, life: 0.55 + Math.random() * 0.4,
+      r: 2 + Math.random() * 3,
     });
   }
 }
@@ -27,8 +30,10 @@ export function seedMotes(fx, width, height, count = 42) {
   fx.motes = [];
   for (let i = 0; i < count; i++) {
     fx.motes.push({
-      x: Math.random() * width, y: Math.random() * height,
-      r: 1 + Math.random() * 2.4, drift: 4 + Math.random() * 10,
+      x: Math.random() * width,
+      y: Math.random() * height,
+      r: 1 + Math.random() * 2.4,
+      drift: 4 + Math.random() * 10,
       phase: Math.random() * Math.PI * 2,
     });
   }
@@ -38,7 +43,10 @@ export function updateFx(fx, dt, time) {
   for (const f of fx.floaters) { f.age += dt; f.y -= 42 * dt; }
   fx.floaters = fx.floaters.filter((f) => f.age < f.life);
   for (const p of fx.bursts) {
-    p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 190 * dt;
+    p.age += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 190 * dt;
   }
   fx.bursts = fx.bursts.filter((p) => p.age < p.life);
   fx.shake = Math.max(0, fx.shake - dt * 26);
@@ -54,15 +62,16 @@ export function updateFx(fx, dt, time) {
 }
 
 export function drawFx(ctx, fx) {
+  // Ambient ember motes drifting up through the hall.
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = '#ffcf8a';
   for (const m of fx.motes) {
-    ctx.save();
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = '#ffcf8a';
     ctx.beginPath();
     ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
   }
+  ctx.restore();
   for (const p of fx.bursts) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);

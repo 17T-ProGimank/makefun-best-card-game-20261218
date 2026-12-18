@@ -1,10 +1,10 @@
-// render-cards.js — big, thumbnail-legible card faces with procedural art.
+// render-cards.js — chunky, thumbnail-legible card faces.
 //
-// Round 2 card faces are deliberately chunky: name at the top, a bold
-// silhouette over a suit-coloured sky, keyword line, short rules text,
-// and attack/health in huge corner orbs. Suits read by colour and by
-// shape glyph (◆ ≈ ♣ ★). The same painter draws hand cards, board
-// units, the rival's face-up hand and draft spoils at any size.
+// One painter serves every context: your hand, board units, the
+// rival's face-up hand, inspect and draft spoils. Name banner, bold
+// silhouette over a suit-coloured sky, keyword line, short rules
+// text, and cost/attack/health in corner orbs that always sit fully
+// inside the card frame. Suits read by colour AND shape glyph.
 
 import { SUITS } from './card-data.js';
 
@@ -19,29 +19,34 @@ export function roundRect(ctx, x, y, w, h, r) {
 }
 
 export function wrapText(ctx, text, maxWidth) {
-  const words = String(text).split(/\s+/);
   const lines = [];
   let line = '';
-  for (const word of words) {
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
     const trial = line ? `${line} ${word}` : word;
-    if (ctx.measureText(trial).width > maxWidth && line) {
+    if (line && ctx.measureText(trial).width > maxWidth) {
       lines.push(line);
       line = word;
-    } else line = trial;
+    } else {
+      line = trial;
+    }
   }
   if (line) lines.push(line);
   return lines;
 }
 
-// Motif families: every card's art key maps to a bold silhouette family.
+// Art keys collapse into silhouette families. Round 3 additions:
+// witch/jester (robed/imp), wolf (beast), giant (brute), jelly (sea).
 const FAMILY = {
-  hound: 'beast', fox: 'beast', stag: 'stag', crab: 'crab', whale: 'whale',
+  hound: 'beast', fox: 'beast', wolf: 'beast', stag: 'stag',
+  crab: 'crab', whale: 'whale', jelly: 'whale', serpent: 'whale',
   dragon: 'dragon', phoenix: 'bird', moth: 'bird', sprite: 'bird',
-  knight: 'knight', squire: 'knight', lancer: 'knight', duellist: 'knight',
-  archer: 'archer', imp: 'imp', brute: 'brute', golem: 'brute', titan: 'brute',
-  elder: 'tree', druid: 'tree', warden: 'tree', sentinel: 'knight',
+  knight: 'knight', squire: 'knight', lancer: 'knight',
+  duellist: 'knight', sentinel: 'knight', warden: 'tree',
+  archer: 'archer', imp: 'imp', jester: 'imp',
+  brute: 'brute', golem: 'brute', titan: 'brute', giant: 'brute',
+  elder: 'tree', druid: 'tree',
   singer: 'robed', oracle: 'robed', acolyte: 'robed', queen: 'robed',
-  herald: 'robed', page: 'robed', rider: 'rider',
+  herald: 'robed', page: 'robed', witch: 'robed', rider: 'rider',
 };
 
 function silhouette(ctx, motif, cx, cy, s, colour) {
@@ -55,12 +60,15 @@ function silhouette(ctx, motif, cx, cy, s, colour) {
   ctx.lineCap = 'round';
   const poly = (pts) => {
     ctx.beginPath();
-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    pts.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
     ctx.closePath();
     ctx.fill();
   };
   const limb = (x1, y1, x2, y2) => {
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
   };
   if (family === 'beast') {
     poly([[-0.55, 0.05], [-0.35, -0.28], [0.25, -0.3], [0.5, -0.55], [0.72, -0.42],
@@ -140,9 +148,9 @@ function silhouette(ctx, motif, cx, cy, s, colour) {
     // Spell burst: radiating shards around a bright core.
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      const long = i % 2 === 0 ? 0.95 : 0.6;
+      const reach = i % 2 === 0 ? 0.95 : 0.6;
       poly([[Math.cos(a - 0.16) * 0.22, Math.sin(a - 0.16) * 0.22],
-        [Math.cos(a) * long, Math.sin(a) * long],
+        [Math.cos(a) * reach, Math.sin(a) * reach],
         [Math.cos(a + 0.16) * 0.22, Math.sin(a + 0.16) * 0.22]]);
     }
     ctx.beginPath(); ctx.arc(0, 0, 0.26, 0, Math.PI * 2); ctx.fill();
@@ -150,7 +158,7 @@ function silhouette(ctx, motif, cx, cy, s, colour) {
   ctx.restore();
 }
 
-function orb(ctx, x, y, r, fill, text, textColour = '#fff') {
+function orb(ctx, x, y, r, fill, text) {
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -159,7 +167,7 @@ function orb(ctx, x, y, r, fill, text, textColour = '#fff') {
   ctx.lineWidth = Math.max(2, r * 0.14);
   ctx.strokeStyle = '#14081f';
   ctx.stroke();
-  ctx.fillStyle = textColour;
+  ctx.fillStyle = '#ffffff';
   ctx.font = `900 ${Math.round(r * 1.25)}px Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -167,17 +175,17 @@ function orb(ctx, x, y, r, fill, text, textColour = '#fff') {
   ctx.restore();
 }
 
-// Draw one card face. opts: { unit (live board unit for atk/hp/shield/
-// burn/ready), selected, dimmed, showText (default true), glow }
+// opts: { unit, selected, dimmed, showText (default true), glow,
+//         showReady } — unit carries live atk/hp/shield/burn/ready.
 export function drawCard(ctx, x, y, w, h, card, opts = {}) {
-  const suit = SUITS[card.suit];
+  const suit = SUITS[card.suit] || SUITS.star;
   const unit = opts.unit || null;
   ctx.save();
   if (opts.selected || opts.glow) {
     ctx.shadowColor = opts.glow || '#ffd94d';
     ctx.shadowBlur = 22;
   }
-  // Frame
+  // Frame in the suit gradient.
   roundRect(ctx, x, y, w, h, w * 0.09);
   const frame = ctx.createLinearGradient(x, y, x, y + h);
   frame.addColorStop(0, suit.colour);
@@ -189,12 +197,12 @@ export function drawCard(ctx, x, y, w, h, card, opts = {}) {
   ctx.lineWidth = opts.selected ? 4 : 2.5;
   ctx.strokeStyle = opts.selected ? '#ffd94d' : '#0d0518';
   ctx.stroke();
-  // Inner parchment
+  // Inner field.
   const pad = w * 0.055;
   roundRect(ctx, x + pad, y + pad, w - pad * 2, h - pad * 2, w * 0.06);
   ctx.fillStyle = '#1d1030';
   ctx.fill();
-  // Name banner
+  // Name banner (name shrinks to fit, never under the suit glyph).
   ctx.fillStyle = 'rgba(8,3,16,0.82)';
   roundRect(ctx, x + pad, y + pad, w - pad * 2, h * 0.135, w * 0.05);
   ctx.fill();
@@ -208,13 +216,13 @@ export function drawCard(ctx, x, y, w, h, card, opts = {}) {
     ctx.font = `800 ${nameSize}px Georgia, serif`;
   }
   ctx.fillText(card.name, x + w * 0.215, y + pad + h * 0.068);
-  // Suit glyph top-right
   ctx.fillStyle = suit.colour;
   ctx.font = `900 ${Math.round(h * 0.1)}px Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.fillText(suit.glyph, x + w * 0.9, y + pad + h * 0.07);
-  // Art window: suit sky, moon, silhouette
-  const ax = x + pad * 1.4, ay = y + h * 0.185, aw = w - pad * 2.8, ah = h * 0.36;
+  // Art window: suit sky, moon, ground shadow, silhouette.
+  const ax = x + pad * 1.4, ay = y + h * 0.185;
+  const aw = w - pad * 2.8, ah = h * 0.36;
   roundRect(ctx, ax, ay, aw, ah, w * 0.05);
   const sky = ctx.createLinearGradient(ax, ay, ax, ay + ah);
   sky.addColorStop(0, suit.deep);
@@ -238,17 +246,15 @@ export function drawCard(ctx, x, y, w, h, card, opts = {}) {
   ctx.lineWidth = 1.5;
   roundRect(ctx, ax, ay, aw, ah, w * 0.05);
   ctx.stroke();
-  // Type line
+  // Type line.
   ctx.fillStyle = suit.colour;
   ctx.font = `800 ${Math.round(h * 0.058)}px Georgia, serif`;
   ctx.textAlign = 'center';
-  const typeLine = card.kind === 'unit'
-    ? `${suit.glyph} ${suit.name} Unit · ${card.rarity}`
-    : `${suit.glyph} ${suit.name} Spell · ${card.rarity}`;
-  ctx.fillText(typeLine, x + w / 2, y + h * 0.578);
-  // Keywords + rules text
+  ctx.fillText(
+    `${suit.glyph} ${suit.name} ${card.kind === 'unit' ? 'Unit' : 'Spell'} · ${card.rarity}`,
+    x + w / 2, y + h * 0.578);
   if (opts.showText === false) {
-    // Compact faces (board, rival hand): one bold keyword/effect line.
+    // Compact face: one bold keyword/effect summary line.
     const summary = card.keywords && card.keywords.length
       ? card.keywords.join(' · ').toUpperCase()
       : [
@@ -260,61 +266,66 @@ export function drawCard(ctx, x, y, w, h, card, opts = {}) {
       ].filter(Boolean).join(' · ');
     if (summary) {
       ctx.fillStyle = '#ffd98a';
-      ctx.font = `900 ${Math.round(h * 0.068)}px Georgia, serif`;
+      let size = Math.round(h * 0.068);
+      ctx.font = `900 ${size}px Georgia, serif`;
+      while (ctx.measureText(summary).width > w * 0.86 && size > 9) {
+        size -= 1;
+        ctx.font = `900 ${size}px Georgia, serif`;
+      }
       ctx.fillText(summary, x + w / 2, y + h * 0.68);
     }
   } else {
-    const kw = card.keywords && card.keywords.length ? card.keywords.join(' · ') : '';
-    let ty = y + h * 0.64;
-    if (kw) {
+    let ty = y + h * 0.635;
+    if (card.keywords && card.keywords.length) {
       ctx.fillStyle = '#ffd98a';
       ctx.font = `800 ${Math.round(h * 0.056)}px Georgia, serif`;
-      ctx.fillText(kw.toUpperCase(), x + w / 2, ty);
-      ty += h * 0.062;
+      ctx.fillText(card.keywords.join(' · ').toUpperCase(), x + w / 2, ty);
+      ty += h * 0.06;
     }
     ctx.fillStyle = '#f3e9d2';
     ctx.font = `${Math.round(h * 0.056)}px Georgia, serif`;
-    const lines = wrapText(ctx, card.text, w * 0.84).slice(0, 3);
-    for (const line of lines) {
+    for (const line of wrapText(ctx, card.text, w * 0.84).slice(0, 3)) {
       ctx.fillText(line, x + w / 2, ty);
-      ty += h * 0.062;
+      ty += h * 0.06;
     }
   }
-  // Cost orb top-left
-  orb(ctx, x + w * 0.095, y + h * 0.075, w * 0.092, '#2b6cb0', card.cost);
-  // Attack / health orbs for units
+  // Corner orbs, centres pulled in so the whole orb stays on-card:
+  // cost centre (0.10w, 0.08h) r 0.09w; atk/hp centres at 0.90h
+  // with r 0.12w — for a 124x168 hand card the lowest orb pixel is
+  // 0.90*168 + 0.12*124 = 166.1 < 168.
+  orb(ctx, x + w * 0.1, y + h * 0.08, w * 0.09, '#2b6cb0', card.cost);
   if (card.kind === 'unit') {
     const atk = unit ? unit.atk : card.atk;
     const hp = unit ? unit.hp : card.hp;
-    const hurt = unit && unit.hp < unit.maxHp;
-    orb(ctx, x + w * 0.13, y + h * 0.93, w * 0.13, '#c53030', atk);
-    orb(ctx, x + w * 0.87, y + h * 0.93, w * 0.13, hurt ? '#dd6b20' : '#276749', hp);
+    const hurt = Boolean(unit && unit.hp < unit.maxHp);
+    orb(ctx, x + w * 0.14, y + h * 0.9, w * 0.12, '#c53030', atk);
+    orb(ctx, x + w * 0.86, y + h * 0.9, w * 0.12, hurt ? '#dd6b20' : '#276749', hp);
     if (unit && unit.rallyBonus > 0) {
       ctx.fillStyle = '#c792ff';
-      ctx.font = `900 ${Math.round(h * 0.06)}px Georgia, serif`;
+      ctx.font = `900 ${Math.round(h * 0.062)}px Georgia, serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(`★+${unit.rallyBonus}`, x + w / 2, y + h * 0.93);
+      ctx.fillText(`★+${unit.rallyBonus}`, x + w / 2, y + h * 0.9);
     }
   } else {
     ctx.fillStyle = suit.colour;
-    ctx.font = `900 ${Math.round(h * 0.085)}px Georgia, serif`;
+    ctx.font = `900 ${Math.round(h * 0.082)}px Georgia, serif`;
     ctx.textAlign = 'center';
-    ctx.fillText('✦ SPELL ✦', x + w / 2, y + h * 0.93);
+    ctx.fillText('✦ SPELL ✦', x + w / 2, y + h * 0.9);
   }
-  // Live-unit badges: shield, burn, ready-to-attack sword
+  // Live-unit badges: shield orb, burn tag, ready-to-attack sword.
   if (unit) {
-    if (unit.shield > 0) orb(ctx, x + w * 0.88, y + h * 0.2, w * 0.1, '#2b6cb0', unit.shield);
+    if (unit.shield > 0) orb(ctx, x + w * 0.87, y + h * 0.21, w * 0.1, '#2b6cb0', unit.shield);
     if (unit.burn > 0) {
       ctx.fillStyle = '#ff8a3c';
-      ctx.font = `900 ${Math.round(h * 0.08)}px Georgia, serif`;
+      ctx.font = `900 ${Math.round(h * 0.078)}px Georgia, serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(`BURN ${unit.burn}`, x + w * 0.24, y + h * 0.22);
+      ctx.fillText(`BURN ${unit.burn}`, x + w * 0.26, y + h * 0.22);
     }
     if (unit.ready && opts.showReady) {
       ctx.save();
       ctx.shadowColor = '#ffd94d';
       ctx.shadowBlur = 12;
-      orb(ctx, x + w / 2, y + h * 0.8, w * 0.115, '#b7791f', '⚔');
+      orb(ctx, x + w / 2, y + h * 0.78, w * 0.11, '#b7791f', '⚔');
       ctx.restore();
     }
   }

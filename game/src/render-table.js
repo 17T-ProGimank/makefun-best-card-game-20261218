@@ -1,16 +1,15 @@
-// render-table.js — the duel table: both hands, both boards, three lanes.
+// render-table.js — the duel table: hands, boards, three lanes.
 //
-// Round 2 layout priorities, learned from round 1's dense table:
-// rival hand face-up and LARGE across the top, board cards big enough
-// to read at thumbnail size, lane names with attack totals in a bold
-// centre strip, and the player's hand fanned large along the bottom.
-// Side rails (hud-panels.js) carry heroes, forecast, edict, inspect.
+// Round 3 framing: the player's hand sits fully inside the frame
+// (cards 516..684, orbs included), the rival's hand stays face-up
+// and large across the top, lane names carry bold attack totals,
+// and the right rail names every held relic as a chip.
 
 import { CARD_BY_ID, SUITS, LANE_NAMES } from './card-data.js';
 import { drawCard, roundRect, wrapText } from './render-cards.js';
 import {
   LAYOUT, drawHeroPanel, drawForecastPanel, drawCourtPanel,
-  drawInspectPanel, drawLogPanel, drawButton,
+  drawInspectPanel, drawLogPanel, drawRelicPanel, drawButton,
 } from './hud-panels.js';
 import { lanePower } from './combat.js';
 
@@ -21,9 +20,8 @@ export function drawBackdrop(ctx, time = 0) {
   grad.addColorStop(1, '#0d0616');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1280, 720);
-  // Arched court windows with suit glyphs
-  const suits = ['ember', 'tide', 'thorn', 'star'];
-  suits.forEach((key, i) => {
+  // Arched court windows, one per suit.
+  ['ember', 'tide', 'thorn', 'star'].forEach((key, i) => {
     const x = 150 + i * 330;
     ctx.save();
     ctx.globalAlpha = 0.16;
@@ -42,7 +40,7 @@ export function drawBackdrop(ctx, time = 0) {
     ctx.fillText(SUITS[key].glyph, x + 85, 190);
     ctx.restore();
   });
-  // Table ellipse
+  // The table itself: double-ruled ellipse.
   ctx.save();
   ctx.beginPath();
   ctx.ellipse(640, 372, 612, 338, 0, 0, Math.PI * 2);
@@ -57,7 +55,7 @@ export function drawBackdrop(ctx, time = 0) {
   ctx.strokeStyle = 'rgba(201,162,39,0.25)';
   ctx.stroke();
   ctx.restore();
-  // Candles at the table corners, flames flickering with time
+  // Corner candles with a gentle flicker.
   for (const [cx, cy] of [[44, 150], [1236, 150], [44, 600], [1236, 600]]) {
     ctx.save();
     ctx.fillStyle = '#e8dcc0';
@@ -93,7 +91,8 @@ function laneSlot(ctx, cx, y, w, h, opts = {}) {
   ctx.restore();
 }
 
-// Fan a hand of cards centred on the table; returns hit rectangles.
+// Fan a hand centred on the table; registers one hit rect per card.
+// The selected card lifts 14px — still fully on-frame by layout.
 function drawHand(ctx, hits, handIds, layout, opts) {
   const n = handIds.length;
   if (!n) {
@@ -101,37 +100,41 @@ function drawHand(ctx, hits, handIds, layout, opts) {
     ctx.fillStyle = 'rgba(233,216,253,0.6)';
     ctx.font = 'italic 600 16px Georgia, serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     ctx.fillText(opts.emptyText || '', 640, layout.y + layout.cardH / 2);
     ctx.restore();
     return;
   }
   const maxSpan = 830;
-  const spacing = n === 1 ? 0 : Math.min(layout.cardW + 10, (maxSpan - layout.cardW) / (n - 1));
-  const totalW = layout.cardW + spacing * (n - 1);
-  const startX = 640 - totalW / 2;
+  const spacing = n === 1 ? 0
+    : Math.min(layout.cardW + 10, (maxSpan - layout.cardW) / (n - 1));
+  const startX = 640 - (layout.cardW + spacing * (n - 1)) / 2;
   handIds.forEach((cardId, i) => {
     const card = CARD_BY_ID[cardId];
+    if (!card) return;
     const selected = opts.selectedIndex === i;
     const x = startX + i * spacing;
-    const y = layout.y - (selected ? 22 : 0);
-    const dimmed = opts.dimUnaffordable && card.cost > opts.energy;
+    const y = layout.y - (selected ? 14 : 0);
     drawCard(ctx, x, y, layout.cardW, layout.cardH, card, {
-      selected, dimmed, showText: layout.cardW >= 110,
+      selected,
+      dimmed: Boolean(opts.dimUnaffordable && card.cost > opts.energy),
+      showText: layout.cardW >= 110,
     });
     if (opts.showIndex) {
+      // Number badge tucked inside the card's bottom-right corner.
       ctx.save();
       ctx.beginPath();
-      ctx.arc(x + layout.cardW - 4, y + layout.cardH - 4, 13, 0, Math.PI * 2);
+      ctx.arc(x + layout.cardW - 15, y + layout.cardH - 15, 12, 0, Math.PI * 2);
       ctx.fillStyle = '#1d1030';
       ctx.fill();
       ctx.strokeStyle = '#c9a227';
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.fillStyle = '#ffd98a';
-      ctx.font = '900 15px Georgia, serif';
+      ctx.font = '900 14px Georgia, serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(i + 1), x + layout.cardW - 4, y + layout.cardH - 3);
+      ctx.fillText(String(i + 1), x + layout.cardW - 15, y + layout.cardH - 14);
       ctx.restore();
     }
     hits.push({
@@ -146,21 +149,21 @@ export function renderTable(ctx, app) {
   const hits = app.hits;
   drawBackdrop(ctx, app.time);
 
-  // ---- Left rail: rival hero, forecast, record, your hero ----------
-  drawHeroPanel(ctx, 8, 8, 198, 124, state.rival, {
+  // ---- Left rail: rival hero, forecast, record, your hero, turn ----
+  drawHeroPanel(ctx, 8, 8, 198, 118, state.rival, {
     name: state.court.name, subtitle: state.court.place,
     suit: state.court.suit, variant: state.courtIndex,
   });
-  drawForecastPanel(ctx, 8, 140, 198, 196, app.forecast);
-  drawLogPanel(ctx, 8, 344, 198, 158, state.log);
-  drawHeroPanel(ctx, 8, 510, 198, 112, state.you, {
+  drawForecastPanel(ctx, 8, 134, 198, 210, app.forecast);
+  drawLogPanel(ctx, 8, 352, 198, 146, state.log);
+  drawHeroPanel(ctx, 8, 506, 198, 112, state.you, {
     name: 'You, the Challenger', subtitle: 'Of the Four Suits',
     suit: 'star', variant: 5,
   });
-  // Turn banner chip under your hero, with the current prompt
+  // Turn banner + current prompt, wrapped inside its chip.
   ctx.save();
-  roundRect(ctx, 8, 630, 198, 82, 12);
-  ctx.fillStyle = state.active === 'you' ? 'rgba(183,121,31,0.9)' : 'rgba(40,20,70,0.9)';
+  roundRect(ctx, 8, 626, 198, 86, 12);
+  ctx.fillStyle = state.active === 'you' ? 'rgba(183,121,31,0.92)' : 'rgba(40,20,70,0.92)';
   ctx.fill();
   ctx.strokeStyle = '#c9a227';
   ctx.lineWidth = 2;
@@ -168,39 +171,35 @@ export function renderTable(ctx, app) {
   ctx.fillStyle = '#fff7e6';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '900 23px Georgia, serif';
-  ctx.fillText(state.winner ? 'DUEL OVER' : state.active === 'you' ? `YOUR TURN ${state.turn}` : 'RIVAL TURN', 107, 650);
-  ctx.font = '700 12px Georgia, serif';
-  const prompt = app.message || state.court.place;
-  wrapText(ctx, prompt, 182).slice(0, 3)
-    .forEach((line, i) => ctx.fillText(line, 107, 672 + i * 14));
+  ctx.font = '900 22px Georgia, serif';
+  const modeTag = app.mode === 'endless' ? '∞ ' : '';
+  ctx.fillText(
+    state.winner ? 'DUEL OVER'
+      : state.active === 'you' ? `${modeTag}YOUR TURN ${state.turn}` : 'RIVAL TURN',
+    107, 646);
+  ctx.font = '700 12.5px Georgia, serif';
+  wrapText(ctx, app.message || state.court.place, 182).slice(0, 3)
+    .forEach((line, i) => ctx.fillText(line, 107, 668 + i * 15));
   ctx.restore();
 
-  // ---- Right rail: court/edict/chain, inspect, end turn ------------
+  // ---- Right rail: court/edict/chain, inspect, relics, buttons -----
   drawCourtPanel(ctx, 1074, 8, 198, 196, state, campaign);
-  drawInspectPanel(ctx, 1074, 212, 198, 330, app.inspectCard, app.inspectHint);
-  const relicText = state.relics.length
-    ? `Relics: ${state.relics.length} held`
-    : 'No relics yet — draft one!';
-  ctx.save();
-  ctx.fillStyle = '#d6c7f2';
-  ctx.font = '600 13px Georgia, serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(relicText, 1173, 560);
-  ctx.restore();
+  drawInspectPanel(ctx, 1074, 212, 198, 264, app.inspectCard, app.inspectHint);
+  drawRelicPanel(ctx, 1074, 484, 198, 80, state.relics);
   const canEnd = state.active === 'you' && !state.winner && !app.busy;
-  drawButton(ctx, hits, 1074, 576, 198, 62, 'END TURN ▸', canEnd ? 'end-turn' : null,
-    { primary: canEnd, glow: canEnd, fontSize: 24 });
-  drawButton(ctx, hits, 1074, 648, 62, 56, app.muted ? '♪✕' : '♪', 'toggle-sound', { fontSize: 24 });
-  drawButton(ctx, hits, 1142, 648, 62, 56, '?', 'howto', { fontSize: 26 });
-  drawButton(ctx, hits, 1210, 648, 62, 56, '☰', 'menu', { fontSize: 24 });
+  drawButton(ctx, hits, 1074, 572, 198, 64, 'END TURN ▸',
+    canEnd ? 'end-turn' : null, { primary: canEnd, glow: canEnd, fontSize: 25 });
+  drawButton(ctx, hits, 1074, 644, 62, 60, app.muted ? '♪✕' : '♪', 'toggle-sound', { fontSize: 24 });
+  drawButton(ctx, hits, 1142, 644, 62, 60, '?', 'howto', { fontSize: 26 });
+  drawButton(ctx, hits, 1210, 644, 62, 60, '☰', 'menu', { fontSize: 24 });
 
-  // ---- Rival hand, face-up and large --------------------------------
+  // ---- Rival hand: face-up, large, labelled -------------------------
   ctx.save();
   ctx.fillStyle = '#ffd98a';
   ctx.font = '900 15px Georgia, serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`▼ ${state.court.name.toUpperCase()}’S HAND — FACE-UP, READ IT ▼`, 640, 16);
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`▼ ${state.court.name.toUpperCase()}’S HAND — FACE-UP, READ IT ▼`, 640, 14);
   ctx.restore();
   drawHand(ctx, hits, state.rival.hand, LAYOUT.rivalHand, {
     action: 'inspect-rival', emptyText: 'Rival hand is empty',
@@ -211,9 +210,11 @@ export function renderTable(ctx, app) {
     ? CARD_BY_ID[state.you.hand[app.selectedIndex]] : null;
   for (let lane = 0; lane < 3; lane++) {
     const cx = LAYOUT.laneCentres[lane];
-    // Rival board slot
     const rivalUnit = state.rival.board[lane];
-    laneSlot(ctx, cx, LAYOUT.rivalBoard.y, LAYOUT.rivalBoard.cardW + 14, LAYOUT.rivalBoard.cardH + 8,
+    const yourUnit = state.you.board[lane];
+    // Rival slot (glows when a lane spell can strike it).
+    laneSlot(ctx, cx, LAYOUT.rivalBoard.y,
+      LAYOUT.rivalBoard.cardW + 14, LAYOUT.rivalBoard.cardH + 8,
       { glow: Boolean(selectedCard && selectedCard.target === 'lane' && rivalUnit) });
     if (rivalUnit) {
       drawCard(ctx, cx - LAYOUT.rivalBoard.cardW / 2, LAYOUT.rivalBoard.y + 4,
@@ -225,12 +226,12 @@ export function renderTable(ctx, app) {
         action: 'rival-unit', data: { lane, cardId: rivalUnit.cardId },
       });
     }
-    // Your board slot
-    const yourUnit = state.you.board[lane];
-    const playableHere = selectedCard && selectedCard.kind === 'unit' && !yourUnit;
-    const spellHere = selectedCard && selectedCard.target === 'lane' && rivalUnit;
-    laneSlot(ctx, cx, LAYOUT.yourBoard.y, LAYOUT.yourBoard.cardW + 14, LAYOUT.yourBoard.cardH + 8,
-      { glow: Boolean(playableHere || spellHere), label: yourUnit ? null : 'empty lane' });
+    // Your slot (glows for a playable unit or lane spell).
+    const playableHere = Boolean(selectedCard && selectedCard.kind === 'unit' && !yourUnit);
+    const spellHere = Boolean(selectedCard && selectedCard.target === 'lane' && rivalUnit);
+    laneSlot(ctx, cx, LAYOUT.yourBoard.y,
+      LAYOUT.yourBoard.cardW + 14, LAYOUT.yourBoard.cardH + 8,
+      { glow: playableHere || spellHere, label: yourUnit ? null : 'empty lane' });
     if (yourUnit) {
       drawCard(ctx, cx - LAYOUT.yourBoard.cardW / 2, LAYOUT.yourBoard.y + 4,
         LAYOUT.yourBoard.cardW, LAYOUT.yourBoard.cardH,
@@ -257,43 +258,43 @@ export function renderTable(ctx, app) {
     }
   }
 
-  // ---- Lane strip: names + attack totals, bold ----------------------
+  // ---- Lane strip: name centred, attack totals either side ---------
   for (let lane = 0; lane < 3; lane++) {
     const cx = LAYOUT.laneCentres[lane];
-    const rivalPower = lanePower(state, 'rival', lane);
-    const yourPower = lanePower(state, 'you', lane);
     ctx.save();
     roundRect(ctx, cx - 128, LAYOUT.laneStrip.y, 256, LAYOUT.laneStrip.h, 10);
-    ctx.fillStyle = 'rgba(13,5,24,0.88)';
+    ctx.fillStyle = 'rgba(13,5,24,0.9)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(201,162,39,0.7)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.textBaseline = 'middle';
-    ctx.font = '900 19px Georgia, serif';
     ctx.textAlign = 'center';
+    ctx.font = '900 20px Georgia, serif';
     ctx.fillStyle = '#feb2b2';
-    ctx.fillText(`⚔${rivalPower}`, cx - 88, LAYOUT.laneStrip.y + 19);
+    ctx.fillText(`⚔${lanePower(state, 'rival', lane)}`, cx - 90, LAYOUT.laneStrip.y + 18);
     ctx.fillStyle = '#ffd98a';
     ctx.font = '900 17px Georgia, serif';
-    ctx.fillText(`⚔ ${LANE_NAMES[lane].toUpperCase()} ⚔`, cx, LAYOUT.laneStrip.y + 19);
+    ctx.fillText(`⚔ ${LANE_NAMES[lane].toUpperCase()} ⚔`, cx, LAYOUT.laneStrip.y + 18);
     ctx.fillStyle = '#9ae6b4';
-    ctx.font = '900 19px Georgia, serif';
-    ctx.fillText(`⚔${yourPower}`, cx + 88, LAYOUT.laneStrip.y + 19);
+    ctx.font = '900 20px Georgia, serif';
+    ctx.fillText(`⚔${lanePower(state, 'you', lane)}`, cx + 90, LAYOUT.laneStrip.y + 18);
     ctx.restore();
   }
 
-  // ---- Your hand, large along the bottom ------------------------------
+  // ---- Your hand + key hints -----------------------------------------
   drawHand(ctx, hits, state.you.hand, LAYOUT.yourHand, {
     action: 'hand-card', selectedIndex: app.selectedIndex,
     dimUnaffordable: state.active === 'you', energy: state.you.energy,
     showIndex: true, emptyText: 'Your hand is empty — end the turn to draw',
   });
   ctx.save();
-  ctx.fillStyle = 'rgba(233,216,253,0.75)';
+  ctx.fillStyle = 'rgba(233,216,253,0.8)';
   ctx.font = '600 12.5px Georgia, serif';
   ctx.textAlign = 'center';
-  ctx.fillText('Click a card, then a glowing lane · click a ⚔ unit to attack · 1–8 select · Q/W/E lanes · A attack all · Space end turn · H help',
-    640, 712);
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    'Click a card, then a glowing lane · click a ⚔ unit to attack · 1–8 select · Q/W/E lanes · A attack all · Space end turn · H help',
+    640, 702);
   ctx.restore();
 }

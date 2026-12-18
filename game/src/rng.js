@@ -1,12 +1,12 @@
-// rng.js — deterministic seeded randomness for Ember Court II.
+// rng.js — seeded randomness for Ember Court III.
 //
-// Every duel is reproducible from its seed: deck shuffles, draft offers
-// and AI tie-breaks all draw from one mulberry32 stream whose state
-// lives inside the duel object, so a saved seed replays the same game
-// on any machine. No Math.random anywhere in the simulation.
+// The whole simulation is deterministic: shuffles, draft offers and
+// AI tie-breaks all pull from one mulberry32 stream whose state sits
+// inside the duel object, so any seed replays the identical game.
+// Math.random is never used for game logic (only for particles).
 
 export function hashSeed(text) {
-  // FNV-1a over the string form, so seeds may be words or numbers.
+  // FNV-1a hash, so a seed may be a word, a number, or a mix.
   let h = 0x811c9dc5;
   const s = String(text);
   for (let i = 0; i < s.length; i++) {
@@ -21,7 +21,7 @@ export function makeRng(seed) {
 }
 
 export function nextFloat(rng) {
-  // mulberry32: small, fast, good enough distribution for card draws.
+  // mulberry32 step: tiny, fast, plenty uniform for card draws.
   rng.state = (rng.state + 0x6d2b79f5) >>> 0;
   let t = rng.state;
   t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -41,7 +41,9 @@ export function shuffle(rng, list) {
   const out = list.slice();
   for (let i = out.length - 1; i > 0; i--) {
     const j = nextInt(rng, i + 1);
-    [out[i], out[j]] = [out[j], out[i]];
+    const held = out[i];
+    out[i] = out[j];
+    out[j] = held;
   }
   return out;
 }

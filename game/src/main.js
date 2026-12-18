@@ -1,16 +1,22 @@
-// main.js — Ember Court II application shell.
+// main.js — Ember Court III application shell.
 //
-// Owns the app state (screen, campaign, duel, selection), routes input
-// actions to the simulation, converts simulation events into sound and
-// particles, runs the rival's turn with a readable pause, and draws
-// the current screen each frame at a fixed 1280×720 logical size.
+// Owns app state (screen, mode, campaign, duel, selection), routes
+// input actions into the simulation, turns simulation events into
+// sound and particles, runs the rival turn with a readable pause,
+// and draws the current screen each frame at 1280x720 logical size.
+//
+// Modes: 'campaign' (five courts, draft after wins), 'quick' (one
+// random court, no draft), 'endless' (courts cycle, rival scales
+// with the streak, draft after each win straight into the next duel,
+// one loss ends the run). app.quick mirrors mode==='quick' for any
+// render code that still reads it.
 
 import { CARD_BY_ID, COURTS } from './card-data.js';
 import { createDuel, playCard, attack, endTurn, readyAttackers } from './duel-state.js';
 import { aiTakeTurn, forecastIntent } from './ai-rival.js';
 import {
   freshCampaign, loadCampaign, saveCampaign,
-  recordWin, recordLoss, takeSpoil,
+  recordWin, recordLoss, recordEndless, takeSpoil,
 } from './campaign.js';
 import { draftOffers } from './deck-builder.js';
 import { makeRng } from './rng.js';
@@ -31,6 +37,8 @@ const seedParam = Number(params.get('seed') || 1);
 
 const app = {
   screen: 'title',
+  mode: 'campaign',
+  quick: false,
   campaign: loadCampaign() || freshCampaign(seedParam),
   state: null,
   forecast: null,
@@ -47,13 +55,13 @@ const app = {
   muted: isMuted(),
   time: 0,
   fx: makeFx(),
-  quick: false,
   returnScreen: 'title',
 };
 seedMotes(app.fx, 1280, 720);
 
 if (shotName) {
   Object.assign(app, makeShotApp(shotName, seedParam));
+  app.quick = app.mode === 'quick';
   app.muted = false;
 }
 
@@ -65,16 +73,27 @@ function refreshForecast() {
   if (app.state && !app.state.winner) app.forecast = forecastIntent(app.state);
 }
 
-function startDuel(courtIndex, quick = false) {
-  const seed = quick
-    ? Math.floor(Math.random() * 1e9)
-    : app.campaign.seed * 1000 + courtIndex * 37 + app.campaign.wins * 7 + app.campaign.losses;
-  app.quick = quick;
+// startDuel(courtIndex, mode). In endless mode the court and level
+// derive from the current streak, so courtIndex may be null.
+function startDuel(courtIndex, mode = 'campaign') {
+  if (typeof mode === 'boolean') mode = mode ? 'quick' : 'campaign';
+  const streak = app.campaign.endlessStreak || 0;
+  const endlessLevel = mode === 'endless' ? streak : 0;
+  const court = mode === 'endless'
+    ? streak % COURTS.length
+    : (courtIndex ?? app.campaign.courtIndex);
+  const seed = mode === 'campaign'
+    ? app.campaign.seed * 1000 + court * 37 + app.campaign.wins * 7 + app.campaign.losses
+    : Math.floor(Math.random() * 1e9);
+  app.mode = mode;
+  app.quick = mode === 'quick';
   app.state = createDuel({
-    seed, courtIndex,
+    seed,
+    courtIndex: court,
     playerDeck: app.campaign.deck,
     relics: app.campaign.relics,
-    quick,
+    quick: app.quick,
+    endless: mode === 'endless' ? endlessLevel : 0,
   });
   app.screen = 'table';
   app.selectedIndex = null;
@@ -82,9 +101,14 @@ function startDuel(courtIndex, quick = false) {
   app.offers = null;
   app.champion = false;
   app.busy = false;
-  app.message = `${COURTS[courtIndex].name} — ${COURTS[courtIndex].edict.name}: ${COURTS[courtIndex].edict.text}`;
+  const rival = COURTS[court];
+  app.message = mode === 'endless'
+    ? `∞ Endless Level ${endlessLevel + 1} (streak ${streak}) — ${rival.name}: ${rival.edict.name}.`
+    : `${rival.name} — ${rival.edict.name}: ${rival.edict.text}`;
   refreshForecast();
-  announce(`Duel started against ${COURTS[courtIndex].name}. Your turn.`);
+  announce(mode === 'endless'
+    ? `Endless Court level ${endlessLevel + 1} against ${rival.name}. Streak ${streak}. Your turn.`
+    : `Duel started against ${rival.name}. Your turn.`);
 }
 
 // Convert simulation events since the last drain into fx + sound.
@@ -95,14 +119,17 @@ function drainEvents() {
     const laneX = event.lane != null ? LAYOUT.laneCentres[event.lane] : 640;
     if (event.type === 'hero-damage') {
       const y = event.side === 'rival' ? 70 : 566;
-      addFloater(app.fx, 107, y, `-${event.amount}`, event.side === 'rival' ? '#fc8181' : '#feb2b2', 34);
+      addFloater(app.fx, 107, y, `-${event.amount}`,
+        event.side === 'rival' ? '#fc8181' : '#feb2b2', 34);
       app.fx.shake = Math.min(7, 2 + event.amount);
       sfx.damage(event.amount);
     } else if (event.type === 'hero-heal') {
-      addFloater(app.fx, 107, event.side === 'rival' ? 70 : 566, `+${event.amount}`, '#9ae6b4', 30);
+      addFloater(app.fx, 107, event.side === 'rival' ? 70 : 566,
+        `+${event.amount}`, '#9ae6b4', 30);
       sfx.heal();
     } else if (event.type === 'hero-shield') {
-      addFloater(app.fx, 107, event.side === 'rival' ? 92 : 588, `SH +${event.amount}`, '#90cdf4', 26);
+      addFloater(app.fx, 107, event.side === 'rival' ? 92 : 588,
+        `SH +${event.amount}`, '#90cdf4', 26);
       sfx.shield();
     } else if (event.type === 'unit-damage') {
       const y = event.side === 'rival' ? LAYOUT.rivalBoard.y + 60 : LAYOUT.yourBoard.y + 60;
@@ -126,35 +153,47 @@ function afterAction() {
   drainEvents();
   refreshForecast();
   const state = app.state;
-  if (state && state.winner && app.screen === 'table') {
-    app.busy = true;
-    const won = state.winner === 'you';
-    setTimeout(() => {
-      app.busy = false;
-      if (won) {
-        sfx.victory();
-        app.champion = state.courtIndex === COURTS.length - 1 && !app.quick;
-        if (!app.quick) {
-          app.campaign = recordWin(app.campaign, state.courtIndex);
-          saveCampaign(app.campaign);
-          const rng = makeRng(`draft:${app.campaign.seed}:${state.courtIndex}:${app.campaign.wins}`);
-          app.offers = draftOffers(rng, app.campaign.relics, state.courtIndex);
-        } else {
-          app.offers = null;
-        }
-        app.screen = 'victory';
-        announce('Victory. Choose your spoils.');
+  if (!state || !state.winner || app.screen !== 'table') return;
+  app.busy = true;
+  const won = state.winner === 'you';
+  setTimeout(() => {
+    app.busy = false;
+    if (won) {
+      sfx.victory();
+      app.champion = app.mode === 'campaign' && state.courtIndex === COURTS.length - 1;
+      if (app.mode === 'campaign') {
+        app.campaign = recordWin(app.campaign, state.courtIndex);
+        saveCampaign(app.campaign);
+        const rng = makeRng(`draft:${app.campaign.seed}:${state.courtIndex}:${app.campaign.wins}`);
+        app.offers = draftOffers(rng, app.campaign.relics, state.courtIndex);
+      } else if (app.mode === 'endless') {
+        app.campaign = recordEndless(app.campaign, true) || app.campaign;
+        saveCampaign(app.campaign);
+        const rng = makeRng(
+          `endless-draft:${app.campaign.seed}:${app.campaign.endlessStreak}:${app.campaign.wins}`);
+        app.offers = draftOffers(rng, app.campaign.relics, state.courtIndex);
       } else {
-        sfx.defeat();
-        if (!app.quick) {
-          app.campaign = recordLoss(app.campaign);
-          saveCampaign(app.campaign);
-        }
-        app.screen = 'defeat';
-        announce('Defeat. Your deck is kept; rematch when ready.');
+        app.offers = null; // quick duel: no spoils
       }
-    }, 900);
-  }
+      app.screen = 'victory';
+      announce(app.mode === 'endless'
+        ? `Victory. Endless streak ${app.campaign.endlessStreak}. Draft, then the next court.`
+        : 'Victory. Choose your spoils.');
+    } else {
+      sfx.defeat();
+      if (app.mode === 'campaign') {
+        app.campaign = recordLoss(app.campaign);
+        saveCampaign(app.campaign);
+      } else if (app.mode === 'endless') {
+        app.campaign = recordEndless(app.campaign, false) || app.campaign;
+        saveCampaign(app.campaign);
+      }
+      app.screen = 'defeat';
+      announce(app.mode === 'endless'
+        ? `Defeat. Endless run over; best streak ${app.campaign.endlessBest || 0}.`
+        : 'Defeat. Your deck is kept; rematch when ready.');
+    }
+  }, 900);
 }
 
 function tryPlay(lane) {
@@ -208,12 +247,16 @@ function endPlayerTurn() {
   drainEvents();
   if (state.winner) { app.busy = false; afterAction(); return; }
   app.message = `${state.court.name} is thinking… watch the forecast come true.`;
-  app.fx.banner = { text: `${state.court.name.toUpperCase()}’S TURN`, age: 0, life: 1.1, colour: '#feb2b2' };
+  app.fx.banner = {
+    text: `${state.court.name.toUpperCase()}’S TURN`, age: 0, life: 1.1, colour: '#feb2b2',
+  };
   setTimeout(() => {
     aiTakeTurn(state, 'rival', state.court.skill);
     app.busy = false;
     if (!state.winner) {
-      app.message = `Your turn ${state.turn}. Forecast updated — block the open lanes.`;
+      app.message = app.mode === 'endless'
+        ? `Your turn ${state.turn} — Endless streak ${app.campaign.endlessStreak || 0}. Block the open lanes.`
+        : `Your turn ${state.turn}. Forecast updated — block the open lanes.`;
       app.fx.banner = { text: `YOUR TURN ${state.turn}`, age: 0, life: 1.0, colour: '#ffd98a' };
     }
     afterAction();
@@ -229,8 +272,7 @@ function dispatch(event) {
   }
   if (event.type === 'key') {
     const mapped = keyAction(event.key);
-    if (!mapped) return;
-    handleAction(mapped.action, mapped);
+    if (mapped) handleAction(mapped.action, mapped);
     return;
   }
   if (event.type === 'click' && event.hit) {
@@ -241,19 +283,23 @@ function dispatch(event) {
 function handleAction(action, data = {}) {
   switch (action) {
     case 'campaign':
-      startDuel(app.campaign.courtIndex, false);
+      startDuel(app.campaign.courtIndex, 'campaign');
       break;
-    case 'quick': {
-      const courtIndex = Math.floor(Math.random() * COURTS.length);
-      startDuel(courtIndex, true);
+    case 'endless':
+      startDuel(null, 'endless');
       break;
-    }
+    case 'quick':
+      startDuel(Math.floor(Math.random() * COURTS.length), 'quick');
+      break;
     case 'rematch':
-      startDuel(app.state ? app.state.courtIndex : app.campaign.courtIndex, app.quick);
+      if (app.mode === 'endless') startDuel(null, 'endless');
+      else startDuel(app.state ? app.state.courtIndex : app.campaign.courtIndex, app.mode);
       break;
     case 'new-campaign':
       app.campaign = freshCampaign(Math.floor(Math.random() * 1e6) + 1);
       saveCampaign(app.campaign);
+      app.mode = 'campaign';
+      app.quick = false;
       app.screen = 'title';
       app.message = null;
       break;
@@ -277,7 +323,9 @@ function handleAction(action, data = {}) {
         sfx.victory();
       }
       app.offers = null;
-      app.screen = 'title';
+      // Endless: the next, harder court starts immediately.
+      if (app.mode === 'endless') startDuel(null, 'endless');
+      else app.screen = 'title';
       break;
     }
     case 'hand-card':
@@ -324,7 +372,8 @@ function handleAction(action, data = {}) {
     case 'confirm-or-end': {
       if (app.screen !== 'table') break;
       const state = app.state;
-      const card = app.selectedIndex != null ? CARD_BY_ID[state.you.hand[app.selectedIndex]] : null;
+      const card = app.selectedIndex != null
+        ? CARD_BY_ID[state.you.hand[app.selectedIndex]] : null;
       if (card && card.kind === 'spell' && card.target !== 'lane') tryPlay(null);
       else endPlayerTurn();
       break;
@@ -384,4 +433,4 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-announce('Ember Court. Press Campaign to challenge the first court, or H for how to play.');
+announce('Ember Court III. Campaign, Endless Court, or Quick Duel — or press H for how to play.');
